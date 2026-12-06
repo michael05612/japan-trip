@@ -1173,9 +1173,9 @@
   $('#meBtn').onclick = () => pickMe(true);
   window.addEventListener('store-error', () => toast('同步失敗，請檢查網路'));
   window.addEventListener('hashchange', () => { if (/k=/.test(location.hash) && !location.hash.includes(store.key || '@')) location.reload(); });
-  // 從背景切回來：離開超過 30 分鐘或日期已經換了，就回到「行程」分頁的今天
+  // 從背景切回來：離開超過 2 小時或日期已經換了，就回到「行程」分頁的今天
   // （iPhone 主畫面打開常常直接回到上次畫面，不會重新載入）
-  const AWAY_MS = 30 * 60000;
+  const AWAY_MS = 2 * 60 * 60000;
   let hiddenAt = null, hiddenDay = null;
   function backToToday() {
     if (hiddenAt == null) return;
