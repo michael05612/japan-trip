@@ -1173,6 +1173,26 @@
   $('#meBtn').onclick = () => pickMe(true);
   window.addEventListener('store-error', () => toast('同步失敗，請檢查網路'));
   window.addEventListener('hashchange', () => { if (/k=/.test(location.hash) && !location.hash.includes(store.key || '@')) location.reload(); });
+  // 從背景切回來：離開超過 30 分鐘或日期已經換了，就回到「行程」分頁的今天
+  // （iPhone 主畫面打開常常直接回到上次畫面，不會重新載入）
+  const AWAY_MS = 30 * 60000;
+  let hiddenAt = null, hiddenDay = null;
+  function backToToday() {
+    if (hiddenAt == null) return;
+    const away = Date.now() - hiddenAt, dayChanged = todayStr() !== hiddenDay;
+    hiddenAt = null;
+    if (!(away >= AWAY_MS || dayChanged)) return;
+    if (!$('#sheetWrap').hidden || !$('#showStaff').hidden || !$('#viewer').hidden) return;   // 正在填表單或看東西，不打斷
+    if (store.mode === 'nokey') return;
+    selectedDay = null;
+    if (view !== 'plan') setView('plan'); else { renderAll(); window.scrollTo(0, 0); }
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { hiddenAt = Date.now(); hiddenDay = todayStr(); }
+    else backToToday();
+  });
+  window.addEventListener('pageshow', e => { if (e.persisted) backToToday(); });
+
   // 每分鐘更新「下一個行程」倒數
   setInterval(() => { if (view === 'plan' && $('#sheetWrap').hidden) renderPlan(); renderTop(); }, 60000);
 
