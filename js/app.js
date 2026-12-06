@@ -8,6 +8,8 @@
   const TODO_FOLD_KEY = 'trip-todo-fold';
   const TYPE_ICON = { flight: '✈️', train: '🚄', hotel: '🏨', activity: '🎟️', other: '📄' };
   const TYPE_NAME = { flight: '機票', train: '交通', hotel: '住宿', activity: '門票與活動', other: '其他' };
+  const CAT_COLOR = { 服飾: ['#2f4a6d', '#e4eaf2'], 藥妝: ['#3f7a52', '#e2f0e5'], 藥品: ['#3f7a52', '#e2f0e5'], 食品: ['#a87a2c', '#f5ecd9'], 用品: ['#6b4f8a', '#ece6f3'], 伴手禮: ['#c2412a', '#f7e4dd'], 其他: ['#6f665c', '#eee8df'] };
+  const catStyle = c => { const [a, b] = CAT_COLOR[c] || (c === '全部' ? ['#2a2723', '#ebe4d9'] : CAT_COLOR.其他); return `--c:${a};--cs:${b}`; };
   const CAT_ICON = { 服飾: '👕', 藥妝: '💊', 藥品: '💊', 食品: '🍡', 用品: '🧺', 伴手禮: '🎁', 其他: '🛍️' };
   const ICON = {
     pin: '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 2a7 7 0 0 0-7 7c0 5.2 7 13 7 13s7-7.8 7-13a7 7 0 0 0-7-7Zm0 9.5A2.5 2.5 0 1 1 12 6.5a2.5 2.5 0 0 1 0 5Z"/></svg>',
@@ -347,33 +349,40 @@
     let items = shopFilter === 'todo' ? todo : shopFilter === 'done' ? done : all;
     if (shopCat !== '全部') items = items.filter(x => (x.cat || '其他') === shopCat);
 
+    // 依分類分組（只看一類時不分組）；同一組裡還沒買的排前面
+    const groups = [];
+    items.forEach(x => { const c = x.cat || '其他'; let g = groups.find(g => g.c === c); if (!g) groups.push(g = { c, xs: [] }); g.xs.push(x); });
+    groups.forEach(g => g.xs.sort((a, b) => (!!a.bought - !!b.bought) || (a.order || 0) - (b.order || 0)));
+    const pct = all.length ? Math.round(done.length / all.length * 100) : 0;
+    const row = x => {
+      const likes = x.likes || {};
+      const meta = [x.where ? `<span>📍${esc(x.where)}</span>` : '', x.qty ? `<span>${esc(x.qty)}</span>` : '', x.budget ? `<span>預算 ${esc(/^\d+$/.test(x.budget) ? yen(x.budget) : x.budget)}</span>` : '',
+        x.bought && x.price ? `<span class="paid">${yen(x.price)}${x.boughtBy ? '・' + esc(x.boughtBy) + '買的' : ''}</span>` : ''].filter(Boolean).join('');
+      return `<div class="sl-row ${x.bought ? 'bought' : ''}" data-item="${esc(x.id)}" role="button" tabindex="0">
+        <button class="buy-btn ${x.bought ? 'done' : ''}" data-buy="${esc(x.id)}" aria-label="${x.bought ? '改回還沒買' : '標記已買'}">${x.bought ? ICON.check : ''}</button>
+        <div class="sl-main">
+          <div class="sl-name">${esc(x.name)}</div>
+          ${x.jp ? `<div class="sl-jp">${esc(x.jp)}</div>` : ''}
+          ${meta ? `<div class="sl-meta">${meta}</div>` : ''}
+          ${x.note && !x.bought ? `<div class="sl-note">${esc(x.note)}</div>` : ''}
+        </div>
+        <div class="sl-hearts">${people().map(p => `<button class="heart ${likes[p] ? 'on' : ''}" data-like="${esc(x.id)}" data-p="${esc(p)}" aria-label="${esc(p)}想要">${likes[p] ? '♥' : '♡'}<span>${esc(p.slice(0, 1))}</span></button>`).join('')}</div>
+      </div>`;
+    };
+
     el.innerHTML = `
       <div class="quick-row"><button class="quick" id="qCam">📷<span>實際要付多少</span></button></div>
-      <div class="shop-summary">
-        <div class="card stat"><div class="n">${todo.length}</div><div class="l">還沒買</div></div>
-        <div class="card stat"><div class="n">${done.length}</div><div class="l">已買</div></div>
-        <div class="card stat"><div class="n" style="font-size:20px;line-height:1.5">${spent ? yen(spent) : '—'}</div><div class="l">${spent && rate ? twd(spent) : '已買金額'}</div></div>
+      <div class="card sl-progress">
+        <div class="sl-pg-top"><div><b>${done.length}</b> / ${all.length} 件已買</div><div class="sl-spent">${spent ? `${yen(spent)}${rate ? `<small>${twd(spent)}</small>` : ''}` : '還沒花錢'}</div></div>
+        <div class="sl-bar"><i style="width:${pct}%"></i></div>
       </div>
-      <div class="chips">
-        ${[['todo', '還沒買'], ['done', '已買'], ['all', '全部']].map(([k, n]) => `<button class="chip" data-f="${k}" aria-pressed="${shopFilter === k}">${n}</button>`).join('')}
-        <span style="width:1px;background:var(--line);flex:none;margin:4px 2px"></span>
-        ${cats.map(c => `<button class="chip" data-c="${esc(c)}" aria-pressed="${shopCat === c}">${esc(c)}</button>`).join('')}
-      </div>
-      ${items.length ? `<div class="shop-grid">${items.map(x => {
-        const likes = x.likes || {};
-        return `<div class="card item ${x.bought ? 'bought' : ''}" data-item="${esc(x.id)}" role="button" tabindex="0">
-          ${x.bought ? `<span class="badge">已買${x.boughtBy ? '・' + esc(x.boughtBy) : ''}</span>` : ''}
-          <div class="pic">${x.img ? `<img src="${esc(x.img)}" alt="" loading="lazy">` : (CAT_ICON[x.cat] || '🛍️')}</div>
-          <div class="info">
-            <div class="cat">${esc(x.cat || '其他')}${x.where ? '・' + esc(x.where) : ''}</div>
-            <div class="name">${esc(x.name)}</div>
-            ${x.jp ? `<div class="jp">${esc(x.jp)}</div>` : ''}
-            <div class="row">
-              <div class="hearts">${people().map(p => `<button class="heart ${likes[p] ? 'on' : ''}" data-like="${esc(x.id)}" data-p="${esc(p)}">${likes[p] ? '♥' : '♡'}${esc(p)}</button>`).join('')}</div>
-              <button class="buy-btn ${x.bought ? 'done' : ''}" data-buy="${esc(x.id)}" aria-label="標記已買">${x.bought ? ICON.check : ''}</button>
-            </div>
-          </div></div>`;
-      }).join('')}</div>` : `<div class="empty">${shopFilter === 'done' ? '還沒有買任何東西' : '清單是空的，按右下角 ＋ 新增'}</div>`}`;
+      <div class="seg sl-seg">${[['todo', '還沒買', todo.length], ['done', '已買', done.length], ['all', '全部', all.length]].map(([k, n, c]) => `<button data-f="${k}" aria-pressed="${shopFilter === k}">${n}<span class="cnt">${c}</span></button>`).join('')}</div>
+      <div class="sl-cats"><span class="sl-cats-label">分類</span>${cats.map(c => { const n = c === '全部' ? null : all.filter(x => (x.cat || '其他') === c && (shopFilter === 'all' || !!x.bought === (shopFilter === 'done'))).length;
+        return `<button class="sl-cat" data-c="${esc(c)}" aria-pressed="${shopCat === c}" style="${catStyle(c)}">${c === '全部' ? '' : '<i></i>'}${esc(c)}${n != null ? `<span>${n}</span>` : ''}</button>`; }).join('')}</div>
+      ${items.length ? groups.map(g => `<section class="sl-group" style="${catStyle(g.c)}">
+        <div class="sl-ghead"><span class="sl-gname"><i></i>${esc(g.c)}</span><span class="sl-gcount">${g.xs.length} 件</span></div>
+        <div class="card sl-list">${g.xs.map(row).join('')}</div></section>`).join('')
+      : `<div class="empty">${shopFilter === 'done' ? '還沒有買任何東西' : shopFilter === 'todo' && all.length ? '都買齊了 🎉' : '清單是空的，按右下角 ＋ 新增'}</div>`}`;
 
     $('#qCam', el).onclick = () => openPriceCam(true);
     el.querySelectorAll('[data-f]').forEach(b => b.onclick = () => { shopFilter = b.dataset.f; renderShop(); });
