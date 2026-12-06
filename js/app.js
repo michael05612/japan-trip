@@ -1,4 +1,4 @@
-// 京阪行：行程、票券夾、記帳、購物清單
+// 京阪行：行程、票券夾、記帳、願望清單
 (function () {
   const $ = (s, el = document) => el.querySelector(s);
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -338,7 +338,7 @@
     });
   }
 
-  // ════════ 購物 ════════
+  // ════════ 願望清單 ════════
   function renderShop() {
     const el = $('#view-shop');
     const all = list(S().shopping).sort((a, b) => (a.order || 0) - (b.order || 0));
@@ -804,14 +804,14 @@
       if (oldN) Promise.all(Array.from({ length: oldN }, (_, i) => store.getImg(imgId(eid, i)).catch(() => null)))
         .then(list => { if (imgsChanged) return; imgs = list.filter(Boolean); loadingImgs = false; drawStrip(); });
 
-      // 購物清單裡還沒買的東西，辨識時一起對照
+      // 願望清單裡還沒買的東西，辨識時一起對照
       const pendingShop = () => list(S().shopping).filter(x => !x.bought);
       const drawMatches = (ms) => {
         const box = $('#match', sh);
         const shopping = S().shopping || {};
         ms = (ms || []).filter(m => shopping[m.id] && !shopping[m.id].bought);
         if (!ms.length) { box.hidden = true; box.innerHTML = ''; return; }
-        box.innerHTML = `<div class="rc-mt">🛍️ 購物清單裡的這些買到了嗎？<small>勾著的會在儲存時一起打勾「已買」</small></div>
+        box.innerHTML = `<div class="rc-mt">🛍️ 願望清單裡的這些買到了嗎？<small>勾著的會在儲存時一起打勾「已買」</small></div>
           ${ms.map(m => `<label class="rc-mi"><input type="checkbox" name="m" value="${esc(m.id)}" data-price="${Number(m.price) || ''}" checked><span>${esc(shopping[m.id].name)}</span><b>${m.price ? yen(m.price) : ''}</b></label>`).join('')}`;
         box.hidden = false;
       };
@@ -850,7 +850,7 @@
           drawMatches(r.matches);
           refresh();
           const nm = (r.matches || []).length;
-          st.textContent = (r.total ? '✅ 已自動填好，請核對金額' : '⚠️ 讀不到總額，請手動輸入') + (nm ? `；購物清單對到 ${nm} 件` : '');
+          st.textContent = (r.total ? '✅ 已自動填好，請核對金額' : '⚠️ 讀不到總額，請手動輸入') + (nm ? `；願望清單對到 ${nm} 件` : '');
         } catch (e) { if (seq === readSeq) st.textContent = '⚠️ ' + e.message; }
       };
       fileIn.onchange = async ev => {
@@ -881,7 +881,7 @@
           tf: f.tfOn.checked ? { est: num(f.est.value) || 0, keep: f.keep.value.trim() || null, got: num(f.got.value) } : null,
           by: e.by || me() || null, ts: e.ts || Date.now(), shop: e.shop || null,
         };
-        // 購物清單對到的：一起打勾已買（記在這張收據底下，改回還沒買不會刪掉這筆）
+        // 願望清單對到的：一起打勾已買（記在這張收據底下，改回還沒買不會刪掉這筆）
         const got = [...sh.querySelectorAll('#match input[name="m"]:checked')].map(c => ({ id: c.value, price: Number(c.dataset.price) || null }));
         data.shopItems = [...new Set([...(e.shopItems || []), ...got.map(g => g.id)])];
         if (!data.shopItems.length) data.shopItems = null;
@@ -892,7 +892,7 @@
             ...Array.from({ length: Math.max(0, oldN - imgs.length) }, (_, k) => store.removeImg(imgId(eid, imgs.length + k)))])
             .catch(() => toast('收據照片上傳失敗，請檢查網路'));
         }
-        closeSheet(); toast((id ? '已更新' : `已記下 ${yen(amount)}`) + (got.length ? `，購物清單打勾 ${got.length} 件 ✓` : ''));
+        closeSheet(); toast((id ? '已更新' : `已記下 ${yen(amount)}`) + (got.length ? `，願望清單打勾 ${got.length} 件 ✓` : ''));
       };
       const del = $('#del', sh);
       if (del) del.onclick = () => {
