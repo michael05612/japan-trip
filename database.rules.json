@@ -1,0 +1,10 @@
+{
+  "rules": {
+    "trips": {
+      "$trip": {
+        ".read": "auth != null && $trip.length >= 20 && $trip.length <= 48",
+        ".write": "auth != null && $trip.length >= 20 && $trip.length <= 48"
+      }
+    }
+  }
+}
