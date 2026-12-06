@@ -460,6 +460,7 @@
 
   function showStaff(x) {
     const el = $('#showStaff');
+    el.classList.remove('tk-mode');
     el.innerHTML = `${x.img ? `<img src="${esc(x.img)}" alt="">` : ''}
       <div class="jp">${esc(x.jp || x.name)}</div>
       <div class="ask">これはありますか？</div>
@@ -575,10 +576,11 @@
     if (!['list', 'tax'].includes(moneyTab)) moneyTab = 'list';
     const seg = `<div class="seg">${[['list', '花費'], ['tax', '退稅']].map(([k, n]) => `<button data-mt="${k}" aria-pressed="${moneyTab === k}">${n}</button>`).join('')}</div>`;
     const body = moneyTab === 'list' ? moneyList() : moneyTax();
-    const quick = `<div class="quick-row"><button class="quick" id="qSnap">🧾<span>拍收據記帳</span></button><button class="quick" id="qCam">📷<span>實際要付多少</span></button></div>`;
+    const quick = `<div class="quick-row three"><button class="quick" id="qSnap">🧾<span>拍收據記帳</span></button><button class="quick" id="qCam">📷<span>實際要付多少</span></button><button class="quick" id="qTk">🎫<span>餐券機小卡</span></button></div>`;
     el.innerHTML = quick + seg + body.html;
     $('#qSnap', el).onclick = () => editExpense(null, null, { snap: true });
     $('#qCam', el).onclick = () => openPriceCam(true);
+    $('#qTk', el).onclick = () => openTicketMachine(false);
     el.querySelectorAll('[data-mt]').forEach(b => b.onclick = () => { moneyTab = b.dataset.mt; renderMoney(); });
     el.querySelectorAll('[data-exp]').forEach(b => b.onclick = () => editExpense(b.dataset.exp));
     el.querySelectorAll('[data-mset]').forEach(b => b.onclick = editMoneySettings);
@@ -1058,6 +1060,152 @@
       const names = Object.keys(s.picked).filter(i => s.picked[i]).map(i => its[i].zh || its[i].ja);
       editExpense(null, { amount: total, title: names.slice(0, 3).join('、') + (names.length > 3 ? ' 等' : ''), cat: its.some(it => it.kind === '商品') ? '購物' : '飲食' });
     };
+  }
+
+  // ── 餐券機小卡：拍餐券機 → 勾要吃的 → 做成「要按哪顆、準備幾張千圓鈔」的小卡 ──
+  const TICKET_LAST = 'trip-ticket-last';
+  const TICKET_SCHEMA = {
+    type: 'object', additionalProperties: false,
+    required: ['store', 'buttons', 'cash_note', 'note'],
+    properties: {
+      store: { type: 'string' },
+      buttons: {
+        type: 'array', items: {
+          type: 'object', additionalProperties: false,
+          required: ['ja', 'zh', 'price', 'pos', 'kind', 'sold_out'],
+          properties: {
+            ja: { type: 'string' }, zh: { type: 'string' }, price: { type: 'integer' },
+            pos: { type: 'string' },
+            kind: { type: 'string', enum: ['主餐', '套餐', '配料加點', '飲料', '其他'] },
+            sold_out: { type: 'boolean' },
+          },
+        },
+      },
+      cash_note: { type: 'string' },
+      note: { type: 'string' },
+    },
+  };
+  const TICKET_PROMPT = `這是日本餐廳門口的餐券機（食券機）按鈕面板，也可能是旁邊貼的菜單。請列出每一顆有標價的按鈕：
+- ja：按鈕上的日文；zh：台灣繁體中文翻譯（菜名翻成台灣人看得懂的說法，例如「味玉」→溏心蛋、「大盛」→大份、「替玉」→加麵）
+- price：價格（日圓整數；沒寫價格的按鈕不要列）
+- pos：這顆按鈕在照片裡的位置，用中文寫，讓人站在機器前一眼找到。格式像「第2排・左數第3顆」，排數從上往下數、顆數從左往右數；按鈕有明顯顏色或特別大就加上，例如「第1排・左數第1顆（紅色大按鈕）」。
+- kind：主餐、套餐、配料加點、飲料、其他
+- sold_out：按鈕亮「売切」或熄燈表示賣完就是 true
+- store：看得到店名就寫，沒有就空字串
+- cash_note：看得到投幣口、紙鈔口的標示就說明收哪些錢（例如「只收千圓鈔」「可用一萬圓鈔」「可刷交通卡」），看不出來就空字串
+- note：一句話提醒（例如「招牌是左上角的紅色按鈕」「加麵要另外買券」），沒有就空字串
+最多列 60 顆。`;
+
+  let tk = { buttons: [], qty: {}, store: '', cashNote: '', note: '' };
+  const tkTotal = () => tk.buttons.reduce((s, b, i) => s + b.price * (tk.qty[i] || 0), 0);
+  const tkCount = () => Object.values(tk.qty).reduce((s, n) => s + (n || 0), 0);
+
+  function openTicketMachine(autoSnap) {
+    tk = { buttons: [], qty: {}, store: '', cashNote: '', note: '' };
+    openSheet(head('餐券機小卡', '拍餐券機，勾要吃的，做成照著按的小卡') + `<div id="tkBox"></div>`, sh => {
+      drawTicket(sh);
+      if (autoSnap) { const f = $('#tkFile', sh); if (f) f.click(); }
+    });
+  }
+
+  function drawTicket(sh) {
+    const box = $('#tkBox', sh);
+    const total = tkTotal(), n = tkCount();
+    let last = null; try { last = JSON.parse(localStorage.getItem(TICKET_LAST) || 'null'); } catch (e) { }
+    const KIND_ORDER = ['主餐', '套餐', '配料加點', '飲料', '其他'];
+    const groups = KIND_ORDER.map(k => ({ k, items: tk.buttons.map((b, i) => ({ b, i })).filter(x => x.b.kind === k) })).filter(g => g.items.length);
+    box.innerHTML = `
+      <label class="btn red block pc-snap">📷 ${tk.buttons.length ? '再拍一張（加進來）' : '拍餐券機或菜單'}<input type="file" accept="image/*" id="tkFile" hidden></label>
+      <div id="tkStatus" class="tw-line" style="margin:8px 4px 0"></div>
+      ${!aiKey() ? `<div class="warn" style="margin-top:10px">還沒設定金鑰，先到右上角 ⚙ 設定 貼上「拍照辨識金鑰」</div>` : ''}
+      ${!tk.buttons.length && last ? `<button class="btn ghost block" id="tkLast" style="margin-top:10px">打開上一張小卡（${esc(last.store || '未命名')}・${yen(last.total)}）</button>` : ''}
+      ${tk.buttons.length ? `
+        ${tk.note ? `<div class="warn" style="margin-top:10px">💡 ${esc(tk.note)}</div>` : ''}
+        ${tk.cashNote ? `<div class="warn">💴 ${esc(tk.cashNote)}</div>` : ''}
+        <div class="hint-text" style="margin:10px 4px 6px">按 ＋ 選要吃的份數</div>
+        ${groups.map(g => `<div class="tk-group">${esc(g.k)}</div><div class="card pc-list">${g.items.map(({ b, i }) => `
+          <div class="pc-item tk-item ${tk.qty[i] ? 'on' : ''} ${b.sold_out ? 'sold' : ''}">
+            <div class="grow"><div class="t1">${esc(b.zh || b.ja)}${b.sold_out ? ' <span class="mini-tag">賣完</span>' : ''}</div>
+              <div class="t2">${esc(b.ja)}・${esc(b.pos)}</div></div>
+            <div class="tk-right"><div class="tk-price">${yen(b.price)}</div>
+              <div class="stepper"><button data-dec="${i}" aria-label="減少">−</button><span>${tk.qty[i] || 0}</span><button data-inc="${i}" aria-label="增加" ${b.sold_out ? 'disabled' : ''}>＋</button></div></div>
+          </div>`).join('')}</div>`).join('')}
+        <div class="pc-total card">
+          <div class="row"><span>${n} 張券</span><b>${yen(total)}</b></div>
+          ${total ? `<div class="row small"><span>準備</span><span>${cashPlan(total)}</span></div>
+          <div class="row small"><span>現金</span><span>${cashTw(total)}</span></div>` : ''}
+          <div class="btn-row" style="margin-top:10px">
+            <button class="btn red" id="tkShow" ${total ? '' : 'disabled'}>顯示小卡</button>
+            <button class="btn soft" id="tkRec" ${total ? '' : 'disabled'}>記一筆</button>
+          </div>
+        </div>` : ''}`;
+    $('#tkFile', box).onchange = async ev => {
+      const file = ev.target.files[0]; if (!file) return;
+      const st = $('#tkStatus', box);
+      try {
+        st.textContent = '⏳ 照片處理中…';
+        const img = await resizeImage(file, 1400, 0.72);
+        st.textContent = '⏳ 辨識中，大約 5～20 秒…';
+        const r = await askClaude(img, TICKET_PROMPT, TICKET_SCHEMA);
+        const add = (r.buttons || []).filter(b => b.price > 0);
+        tk.buttons = tk.buttons.concat(add);
+        if (r.store && !tk.store) tk.store = r.store;
+        if (r.cash_note) tk.cashNote = r.cash_note;
+        if (r.note) tk.note = r.note;
+        drawTicket(sh);
+        if (!add.length) $('#tkStatus', box).textContent = '找不到按鈕價格，靠近一點、正面再拍一次';
+      } catch (e) { st.textContent = '⚠️ ' + e.message; }
+    };
+    box.querySelectorAll('[data-inc]').forEach(b => b.onclick = () => { const i = b.dataset.inc; tk.qty[i] = (tk.qty[i] || 0) + 1; drawTicket(sh); });
+    box.querySelectorAll('[data-dec]').forEach(b => b.onclick = () => { const i = b.dataset.dec; tk.qty[i] = Math.max(0, (tk.qty[i] || 0) - 1); drawTicket(sh); });
+    const lastBtn = $('#tkLast', box); if (lastBtn) lastBtn.onclick = () => showTicketCard(last);
+    const show = $('#tkShow', box);
+    if (show) show.onclick = () => {
+      const card = {
+        store: tk.store, total, ts: Date.now(),
+        steps: tk.buttons.map((b, i) => ({ b, q: tk.qty[i] || 0 })).filter(x => x.q).map(({ b, q }) => ({ ja: b.ja, zh: b.zh, pos: b.pos, price: b.price, q })),
+      };
+      localStorage.setItem(TICKET_LAST, JSON.stringify(card));
+      showTicketCard(card);
+    };
+    const rec = $('#tkRec', box);
+    if (rec) rec.onclick = () => {
+      const names = tk.buttons.map((b, i) => tk.qty[i] ? (b.zh || b.ja) : null).filter(Boolean);
+      editExpense(null, { amount: total, title: tk.store || names.slice(0, 2).join('、'), cat: '飲食', pay: 'cash', note: names.join('、') });
+    };
+  }
+
+  // 準備幾張千圓鈔、會找多少
+  function cashPlan(total) {
+    const bills = Math.ceil(total / 1000);
+    const change = bills * 1000 - total;
+    return `千圓鈔 ${bills} 張${change ? `（找 ${yen(change)}）` : '（剛好）'}`;
+  }
+
+  // 全螢幕小卡：照順序按，按完一顆點一下劃掉
+  function showTicketCard(card) {
+    if (!card || !card.steps) return;
+    const el = $('#showStaff');
+    const done = {};
+    const draw = () => {
+      el.innerHTML = `<div class="tk-card">
+        <div class="tk-title">${esc(card.store || '餐券機')}</div>
+        <div class="tk-sub">照順序按，按完點一下劃掉</div>
+        <ol class="tk-steps">${card.steps.map((s, i) => `<li class="${done[i] ? 'done' : ''}" data-step="${i}">
+          <div class="tk-pos">${esc(s.pos)}</div>
+          <div class="tk-ja">${esc(s.ja)}${s.q > 1 ? ` <b>× ${s.q}</b>` : ''}</div>
+          <div class="tk-zh">${esc(s.zh)}・${yen(s.price)}${s.q > 1 ? ` × ${s.q} 次` : ''}</div></li>`).join('')}</ol>
+        <div class="tk-sum"><div>合計 <b>${yen(card.total)}</b></div><div>${cashPlan(card.total)}</div></div>
+        <div class="tk-help">機器不收大鈔時，跟店員說：<b>両替お願いします</b>（請幫我換零錢）</div>
+        <button class="btn red block" id="tkClose">完成</button>
+      </div>`;
+      el.querySelectorAll('[data-step]').forEach(li => li.onclick = () => { done[li.dataset.step] = !done[li.dataset.step]; draw(); });
+      $('#tkClose', el).onclick = () => { el.hidden = true; el.classList.remove('tk-mode'); el.innerHTML = ''; };
+    };
+    el.classList.add('tk-mode');
+    el.onclick = null;
+    draw();
+    el.hidden = false;
   }
 
   // ════════ 設定、身分、加入 ════════
