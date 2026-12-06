@@ -388,10 +388,7 @@
       <label class="switch-row"><span>同時記進記帳<small>有填金額才會記</small></span><input type="checkbox" class="sw" name="rec" checked></label>
       <div id="recBox" style="display:grid;gap:12px">
         <div><div class="pick-label">付款方式</div>${pick('pay', Object.entries(PAY), 'card')}</div>
-        <div class="two">
-          <div><div class="pick-label">誰付的</div>${pick('payer', payerOpts(), me() || people()[0])}</div>
-          <div><div class="pick-label">算誰的</div>${pick('split', splitOpts(), defSplit)}</div>
-        </div>
+        <div><div class="pick-label">算誰的</div>${pick('split', splitOpts(), defSplit)}</div>
         <label class="switch-row"><span>這筆要退稅<small>在免稅商店結帳的才勾</small></span><input type="checkbox" class="sw" name="tfOn"></label>
       </div>
       <button class="btn red block">標記已買</button></form>`, sh => {
@@ -408,7 +405,7 @@
           expense = store.newId();
           store.set('expenses/' + expense, Object.assign({
             amount: price, title: x.name + (where ? '（' + where + '）' : ''), cat: f.tfOn.checked ? '免稅購物' : '購物',
-            pay: f.pay.value, payer: f.payer.value, split: f.split.value || null, shop: id, by: me() || null, ts: Date.now(),
+            pay: f.pay.value, payer: me() || null, split: f.split.value || null, shop: id, by: me() || null, ts: Date.now(),
             tf: f.tfOn.checked ? { est: Math.floor(price * 10 / 110), keep: x.name } : null,
           }, jstNow()));
         }
@@ -518,18 +515,16 @@
   const EXP_CATS = ['飲食', '住宿', '交通', '門票', '購物', '免稅購物', '扭蛋與小物', '其他'];
   const EXP_ICON = { 飲食: '🍜', 住宿: '🏨', 交通: '🚃', 門票: '🎟️', 購物: '🛍️', 免稅購物: '🧾', 扭蛋與小物: '🎰', 其他: '📦' };
   const PAY = { cash: '現金', card: '信用卡', ic: '交通卡', qr: '掃碼支付' };
-  const FUND = '共同基金';
   const EXIT_CHECK = [
     '免稅品和收據放在好拿的地方，不能拆、不能用、不能送人',
     '託運行李前，先到海關的免稅機台掃護照（或 Visit Japan Web 的條碼）',
     '看到綠燈才去託運行李；紅燈就帶著商品到海關櫃台',
     '退稅入帳後，回來這裡填「實際退到多少」',
   ];
-  let moneyTab = 'list', moneyDay = 'all', moneyCur = 'jpy', showDiff = false;
+  let moneyTab = 'list', moneyDay = 'all', moneyCur = 'jpy', moneyWho = null;
 
   const M = () => S().money || {};
   const ntd = n => 'NT$' + Math.round(n).toLocaleString('zh-TW');
-  const fundOn = () => !!(M().fund && M().fund.on);
   function jstNow() {
     const d = new Date(Date.now() + 9 * 3600000);
     return { date: `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`, time: `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}` };
@@ -548,61 +543,62 @@
   const allExp = () => list(S().expenses).filter(e => e.kind !== 'settle');
   const byTime = (a, b) => ((b.date || '') + (b.time || '')).localeCompare((a.date || '') + (a.time || '')) || (b.ts || 0) - (a.ts || 0);
   const dayLabel = d => `${md(d)}（${wk(d)}）`;
-
-  // 每個人「付了多少」減「該負擔多少」；正數代表別人欠他
-  function balances() {
-    const ps = people(), bal = {}, paid = {}, own = {};
-    ps.forEach(p => { bal[p] = 0; paid[p] = 0; own[p] = 0; });
-    const f = M().fund || {}; const fin = ps.map(p => Number(f[p]) || 0); const ftotal = fin.reduce((a, b) => a + b, 0);
-    let fundUsed = 0;
-    list(S().expenses).forEach(e => {
-      const amt = Number(e.amount) || 0;
-      if (e.kind === 'settle') { if (e.from in bal) bal[e.from] += amt; if (e.to in bal) bal[e.to] -= amt; return; }
-      if (e.payer === FUND) { fundUsed += amt; ps.forEach((p, i) => { const s = ftotal ? amt * fin[i] / ftotal : amt / ps.length; bal[p] += s; }); }
-      else if (e.payer in bal) { bal[e.payer] += amt; paid[e.payer] += amt; }
-      if (e.split && e.split in bal) { bal[e.split] -= amt; own[e.split] += amt; }
-      else ps.forEach(p => { bal[p] -= amt / ps.length; own[p] += amt / ps.length; });
-    });
-    return { bal, paid, own, ftotal, fundUsed };
+  // 某個人在這筆花費裡分到多少（兩人平分就是一半；只算某人的就全部算他的）
+  function shareOf(e, who) {
+    const amt = Number(e.amount) || 0;
+    if (who === 'all') return amt;
+    if (!e.split) return amt / people().length;
+    return e.split === who ? amt : 0;
   }
+  const curWho = () => { if (!moneyWho || (moneyWho !== 'all' && !people().includes(moneyWho))) moneyWho = me() || 'all'; return moneyWho; };
 
   function renderMoney() {
     const el = $('#view-money');
-    const seg = `<div class="seg">${[['list', '花費'], ['settle', '分帳'], ['tax', '退稅']].map(([k, n]) => `<button data-mt="${k}" aria-pressed="${moneyTab === k}">${n}</button>`).join('')}</div>`;
-    const body = moneyTab === 'list' ? moneyList() : moneyTab === 'settle' ? moneySettle() : moneyTax();
+    if (!['list', 'tax'].includes(moneyTab)) moneyTab = 'list';
+    const seg = `<div class="seg">${[['list', '花費'], ['tax', '退稅']].map(([k, n]) => `<button data-mt="${k}" aria-pressed="${moneyTab === k}">${n}</button>`).join('')}</div>`;
+    const body = moneyTab === 'list' ? moneyList() : moneyTax();
     const quick = `<div class="quick-row"><button class="quick" id="qSnap">🧾<span>拍收據記帳</span></button><button class="quick" id="qCam">📷<span>實際要付多少</span></button></div>`;
     el.innerHTML = quick + seg + body.html;
     $('#qSnap', el).onclick = () => editExpense(null, null, { snap: true });
     $('#qCam', el).onclick = () => openPriceCam(true);
-    el.querySelectorAll('[data-mt]').forEach(b => b.onclick = () => { moneyTab = b.dataset.mt; showDiff = false; renderMoney(); });
+    el.querySelectorAll('[data-mt]').forEach(b => b.onclick = () => { moneyTab = b.dataset.mt; renderMoney(); });
     el.querySelectorAll('[data-exp]').forEach(b => b.onclick = () => editExpense(b.dataset.exp));
     el.querySelectorAll('[data-mset]').forEach(b => b.onclick = editMoneySettings);
     if (body.bind) body.bind(el);
   }
 
   function moneyList() {
-    const exps = allExp().sort(byTime);
+    const who = curWho();
+    const whoBar = `<div class="mini-seg who-seg" style="margin-top:12px">${[...people().map(p => [p, p]), ['all', '兩人合計']].map(([k, n]) => `<button data-who="${esc(k)}" aria-pressed="${who === k}">${esc(n)}</button>`).join('')}</div>`;
+    const bindWho = el => el.querySelectorAll('[data-who]').forEach(b => b.onclick = () => { moneyWho = b.dataset.who; renderMoney(); });
+    const exps = allExp().filter(e => shareOf(e, who) > 0).sort(byTime);
     const dates = [...new Set(exps.map(e => e.date).filter(Boolean))].sort();
     if (moneyDay !== 'all' && !dates.includes(moneyDay)) moneyDay = 'all';
     const shown = moneyDay === 'all' ? exps : exps.filter(e => e.date === moneyDay);
-    if (!exps.length) return { html: `<div class="empty card" style="margin-top:12px">還沒有記帳<br><br>按右下角 ＋ 記第一筆<br><small>沒收據的（寺廟、攤販、食券機、置物櫃）也可以直接記</small></div>
-      <button class="btn ghost block" data-mset style="margin-top:12px">設定換匯匯率、刷卡手續費、共同基金</button>` };
+    if (!exps.length) return {
+      html: whoBar + `<div class="empty card" style="margin-top:12px">${who === 'all' ? '還沒有記帳' : esc(who) + ' 還沒有花費'}<br><br>按右下角 ＋ 記一筆<br><small>沒收據的（寺廟、攤販、食券機、置物櫃）也可以直接記</small></div>
+      <button class="btn ghost block" data-mset style="margin-top:12px">設定換匯匯率、刷卡手續費</button>`, bind: bindWho
+    };
 
-    const sumJ = shown.reduce((s, e) => s + (Number(e.amount) || 0), 0);
-    const tws = shown.map(twdOf); const sumT = tws.every(Boolean) ? tws.reduce((s, t) => s + t.v, 0) : null;
+    const ratio = e => shareOf(e, who) / (Number(e.amount) || 1);
+    const jOf = e => shareOf(e, who);
+    const tOf = e => { const t = twdOf(e); return t ? { v: t.v * ratio(e), est: t.est } : null; };
+    const sumJ = shown.reduce((s, e) => s + jOf(e), 0);
+    const tws = shown.map(tOf); const sumT = tws.every(Boolean) ? tws.reduce((s, t) => s + t.v, 0) : null;
     const anyEst = tws.some(t => t && t.est);
-    const val = e => moneyCur === 'jpy' ? (Number(e.amount) || 0) : ((twdOf(e) || { v: 0 }).v);
+    const val = e => moneyCur === 'jpy' ? jOf(e) : ((tOf(e) || { v: 0 }).v);
     const fmt = n => moneyCur === 'jpy' ? yen(Math.round(n)) : ntd(n);
     const cats = EXP_CATS.map(c => ({ c, v: shown.filter(e => (e.cat || '其他') === c).reduce((s, e) => s + val(e), 0) })).filter(x => x.v > 0).sort((a, b) => b.v - a.v);
     const max = Math.max(1, ...cats.map(x => x.v));
     const t = jstNow().date;
-    const todaySum = exps.filter(e => e.date === t).reduce((s, e) => s + (Number(e.amount) || 0), 0);
+    const todaySum = exps.filter(e => e.date === t).reduce((s, e) => s + jOf(e), 0);
+    const whoName = who === 'all' ? '兩人' : who;
 
-    let html = `<div class="chips" style="margin-top:12px"><button class="chip" data-md="all" aria-pressed="${moneyDay === 'all'}">全部</button>${dates.map(d => `<button class="chip" data-md="${d}" aria-pressed="${moneyDay === d}">${dayLabel(d)}</button>`).join('')}</div>
+    let html = whoBar + `<div class="chips" style="margin-top:10px"><button class="chip" data-md="all" aria-pressed="${moneyDay === 'all'}">全部日期</button>${dates.map(d => `<button class="chip" data-md="${d}" aria-pressed="${moneyDay === d}">${dayLabel(d)}</button>`).join('')}</div>
       <div class="hero money-hero">
-        <div class="label">${moneyDay === 'all' ? '這趟總共花了' : dayLabel(moneyDay) + ' 花了'}</div>
-        <div class="big">${yen(sumJ)}</div>
-        <div class="small">${sumT != null ? (anyEst ? '約 ' : '') + ntd(sumT) : '台幣要等匯率載入'}・${shown.length} 筆${moneyDay === 'all' && todaySum ? `・今天 ${yen(todaySum)}` : ''}</div>
+        <div class="label">${esc(whoName)}${moneyDay === 'all' ? ' 這趟花了' : ' ' + dayLabel(moneyDay) + ' 花了'}</div>
+        <div class="big">${yen(Math.round(sumJ))}</div>
+        <div class="small">${sumT != null ? (anyEst ? '約 ' : '') + ntd(sumT) : '台幣要等匯率載入'}・${shown.length} 筆${moneyDay === 'all' && todaySum ? `・今天 ${yen(Math.round(todaySum))}` : ''}</div>
       </div>
       <div class="section-title"><h2>花在哪裡</h2><div class="mini-seg">${[['jpy', '日幣'], ['twd', '台幣']].map(([k, n]) => `<button data-cur="${k}" aria-pressed="${moneyCur === k}">${n}</button>`).join('')}</div></div>
       <div class="card bars">${cats.map(x => `<div class="bar-row">
@@ -615,84 +611,34 @@
     shown.forEach(e => { (byDate[e.date || ''] = byDate[e.date || ''] || []).push(e); });
     html += Object.keys(byDate).sort().reverse().map(d => {
       const items = byDate[d];
-      const dj = items.reduce((s, e) => s + (Number(e.amount) || 0), 0);
-      return `<div class="exp-day"><span>${d ? dayLabel(d) : '沒有日期'}</span><span>${yen(dj)}</span></div>
-        <div class="card exp-list">${items.map(expRow).join('')}</div>`;
+      const dj = items.reduce((s, e) => s + jOf(e), 0);
+      return `<div class="exp-day"><span>${d ? dayLabel(d) : '沒有日期'}</span><span>${yen(Math.round(dj))}</span></div>
+        <div class="card exp-list">${items.map(e => expRow(e, who)).join('')}</div>`;
     }).join('');
 
     return {
       html, bind: el => {
+        bindWho(el);
         el.querySelectorAll('[data-md]').forEach(b => b.onclick = () => { moneyDay = b.dataset.md; renderMoney(); });
         el.querySelectorAll('[data-cur]').forEach(b => b.onclick = () => { moneyCur = b.dataset.cur; renderMoney(); });
       }
     };
   }
 
-  function expRow(e) {
-    const who = e.payer === FUND ? '基金付' : `${esc(e.payer || '')}付`;
-    const whose = e.split ? `・${esc(e.split)}的` : '';
+  function expRow(e, who) {
+    const amt = Number(e.amount) || 0;
+    const mine = shareOf(e, who || 'all');
+    const half = mine !== amt;
+    const t = twdOf(e);
+    const tw = t ? (t.est ? '約 ' : '') + ntd(t.v * mine / (amt || 1)) : '';
     return `<button class="exp" data-exp="${esc(e.id)}">
       <div class="ico">${EXP_ICON[e.cat] || '📦'}</div>
       <div class="grow">
         <div class="t1">${esc(e.title || e.cat || '花費')}${e.img ? ' <span class="mini-tag">收據</span>' : ''}${e.tf ? ' <span class="mini-tag red">退稅</span>' : ''}</div>
-        <div class="t2">${esc(e.time || '')} ${PAY[e.pay] || ''}・${who}${whose}</div>
+        <div class="t2">${esc(e.time || '')} ${PAY[e.pay] || ''}・${e.split ? esc(e.split) + '的' : '兩人平分'}${half ? `・總額 ${yen(amt)}` : ''}</div>
       </div>
-      <div class="amt"><div>${yen(Number(e.amount) || 0)}</div><small>${twdText(e)}</small></div>
+      <div class="amt"><div>${yen(Math.round(mine))}</div><small>${tw}</small></div>
     </button>`;
-  }
-
-  function moneySettle() {
-    const ps = people(); const { bal, paid, own, ftotal, fundUsed } = balances();
-    const [a, b] = ps;
-    let html;
-    let debt = null;
-    if (bal[a] > 0.5) debt = { from: b, to: a, amt: Math.round(bal[a]) };
-    else if (bal[b] > 0.5) debt = { from: a, to: b, amt: Math.round(bal[b]) };
-    const cr = cashRate();
-    // 用委婉的說法：不寫誰欠誰，改成「下一筆換誰請」；差額要點開才看得到
-    html = `<div class="hero settle-hero">${debt ? `
-        <div class="label">最近 ${esc(debt.to)} 先墊得比較多</div>
-        <div class="big">下一筆換 ${esc(debt.from)} 請 ☕</div>
-        ${showDiff ? `<div class="small">差額 ${yen(debt.amt)}${cr ? '・約 ' + ntd(debt.amt * cr) : ''}<br>接下來讓 ${esc(debt.from)} 多付幾筆，自然就打平了</div>`
-          : `<button class="peek" id="peek">看差額</button>`}` : `
-        <div class="label">我們的帳</div><div class="big">剛剛好 ✨</div><div class="small">兩個人付的差不多</div>`}
-      </div>
-      ${debt && showDiff ? `<button class="btn ghost block" id="settleBtn" style="margin-top:10px">已經補上了，記一筆</button>` : ''}
-      <div class="section-title"><h2>兩人的花費</h2><span class="aside">日幣</span></div>
-      <div class="card settle-table">
-        <div class="st-row st-head"><span></span>${ps.map(p => `<span>${esc(p)}</span>`).join('')}</div>
-        <div class="st-row"><span>先付的</span>${ps.map(p => `<span>${yen(Math.round(paid[p]))}</span>`).join('')}</div>
-        <div class="st-row"><span>分到的</span>${ps.map(p => `<span>${yen(Math.round(own[p]))}</span>`).join('')}</div>
-      </div>
-      <div class="hint-text">「算誰的」選「兩人平分」的各算一半；選某個人的就算那個人的。</div>`;
-    if (fundOn()) {
-      const f = M().fund || {};
-      html += `<div class="section-title"><h2>共同基金</h2><button class="aside link-btn" data-mset>設定</button></div>
-        <div class="card settle-table">
-          ${ps.map(p => `<div class="st-row two"><span>${esc(p)} 放了</span><span>${yen(Number(f[p]) || 0)}</span></div>`).join('')}
-          <div class="st-row two"><span>已經花掉</span><span>${yen(Math.round(fundUsed))}</span></div>
-          <div class="st-row two strong"><span>基金還剩</span><span>${yen(Math.round(ftotal - fundUsed))}</span></div>
-        </div>`;
-    } else {
-      html += `<button class="btn ghost block" data-mset style="margin-top:16px">開啟共同基金（兩人各放一筆錢，花費自動扣）</button>`;
-    }
-    const settles = list(S().expenses).filter(e => e.kind === 'settle').sort((x, y) => (y.ts || 0) - (x.ts || 0));
-    if (settles.length) html += `<div class="section-title"><h2>補上的紀錄</h2></div><div class="card exp-list">${settles.map(s => `
-      <div class="exp"><div class="ico">💸</div><div class="grow"><div class="t1">${esc(s.from)} 補給 ${esc(s.to)}</div><div class="t2">${s.date ? dayLabel(s.date) : ''} ${esc(s.time || '')}</div></div>
-      <div class="amt"><div>${yen(s.amount)}</div><small><button class="link-btn" data-unsettle="${esc(s.id)}">刪除</button></small></div></div>`).join('')}</div>`;
-    return {
-      html, bind: el => {
-        const pk = $('#peek', el); if (pk) pk.onclick = () => { showDiff = true; renderMoney(); };
-        const sb = $('#settleBtn', el);
-        if (sb) sb.onclick = () => {
-          const v = prompt(`${debt.from} 補給 ${debt.to} 多少日圓？`, String(debt.amt));
-          const n = Math.round(Number(v)); if (!v || !n) return;
-          store.add('expenses', Object.assign({ kind: 'settle', from: debt.from, to: debt.to, amount: n, ts: Date.now(), by: me() }, jstNow()));
-          showDiff = false; toast('已記下 ✓');
-        };
-        el.querySelectorAll('[data-unsettle]').forEach(b => b.onclick = () => { if (confirm('刪除這筆紀錄？')) store.remove('expenses/' + b.dataset.unsettle); });
-      }
-    };
   }
 
   function moneyTax() {
@@ -745,7 +691,6 @@
       if (onChange) onChange(g.dataset.for);
     }));
   }
-  const payerOpts = () => [...people().map(p => [p, p]), ...(fundOn() ? [[FUND, '基金']] : [])];
   const splitOpts = () => [['', '兩人平分'], ...people().map(p => [p, p])];
 
   function showImage(src) {
@@ -768,10 +713,7 @@
       <label>店名或買了什麼<input name="title" value="${esc(e.title || '')}" placeholder="例如：一蘭拉麵、伏見稻荷御守"></label>
       <div><div class="pick-label">分類</div>${pick('cat', EXP_CATS.map(c => [c, `${EXP_ICON[c]} ${c}`]), e.cat)}</div>
       <div><div class="pick-label">付款方式</div>${pick('pay', Object.entries(PAY), e.pay)}</div>
-      <div class="two">
-        <div><div class="pick-label">誰付的</div>${pick('payer', payerOpts(), e.payer)}</div>
-        <div><div class="pick-label">算誰的</div>${pick('split', splitOpts(), e.split || '')}</div>
-      </div>
+      <div><div class="pick-label">算誰的</div>${pick('split', splitOpts(), e.split || '')}</div>
       <div class="two">
         <label>日期<input name="date" type="date" value="${esc(e.date || '')}"></label>
         <label>時間<input name="time" type="time" value="${esc(e.time || '')}"></label>
@@ -848,7 +790,7 @@
         const isCard = f.pay.value === 'card' || f.pay.value === 'qr';
         const num = v => v === '' || v == null ? null : Number(v);
         const data = {
-          amount, title: f.title.value.trim() || null, cat: f.cat.value, pay: f.pay.value, payer: f.payer.value, split: f.split.value || null,
+          amount, title: f.title.value.trim() || null, cat: f.cat.value, pay: f.pay.value, payer: e.payer || me() || null, split: f.split.value || null,
           date: f.date.value || null, time: f.time.value || null, note: f.note.value.trim() || null,
           twd: isCard ? num(f.twd.value) : null,
           img: (imgChanged ? !!img : !!e.img) || null,
@@ -871,8 +813,8 @@
   }
 
   function editMoneySettings() {
-    const m = M(); const f0 = m.fund || {};
-    openSheet(head('匯率與共同基金') + `<form class="form" id="f">
+    const m = M();
+    openSheet(head('匯率設定') + `<form class="form" id="f">
       <div class="pick-label" style="margin-bottom:-6px">出發前換的日幣 <span class="hint">（現金、交通卡用這個匯率算台幣）</span></div>
       <div class="two">
         <label>付了多少台幣<input name="ct" type="number" inputmode="decimal" min="0" value="${esc(m.cashTwd || '')}" placeholder="例如：30000"></label>
@@ -883,21 +825,17 @@
         <label>刷卡匯率 <span class="hint">留空用每日匯率</span><input name="kr" type="number" inputmode="decimal" step="0.0001" min="0" value="${esc(m.cardRate || '')}" placeholder="${rate ? rate.toFixed(4) : ''}"></label>
         <label>海外手續費 % <input name="fee" type="number" inputmode="decimal" step="0.1" min="0" value="${esc(m.cardFee == null ? 1.5 : m.cardFee)}"></label>
       </div>
-      <label class="switch-row"><span>共同基金<small>兩人各放一筆錢，選「基金付」的花費從這裡扣</small></span><input type="checkbox" class="sw" name="fon" ${f0.on ? 'checked' : ''}></label>
-      <div id="fbox" class="two" ${f0.on ? '' : 'hidden'}>${people().map((p, i) => `<label>${esc(p)} 放了（日圓）<input name="f${i}" type="number" inputmode="numeric" min="0" value="${esc(f0[p] || '')}"></label>`).join('')}</div>
       <button class="btn red block">儲存</button>
     </form>`, sh => {
       const f = $('#f', sh);
       const show = () => { const t = Number(f.ct.value), j = Number(f.cj.value); $('#cr', sh).textContent = t && j ? `1 日圓 ＝ ${(t / j).toFixed(4)} 台幣` : (rate ? `沒填就用每日匯率 ${rate.toFixed(4)}` : ''); };
       f.ct.oninput = show; f.cj.oninput = show; show();
-      f.fon.onchange = () => { $('#fbox', sh).hidden = !f.fon.checked; };
       f.onsubmit = ev => {
         ev.preventDefault();
         const t = Number(f.ct.value) || null, j = Number(f.cj.value) || null;
-        const fund = { on: f.fon.checked || null }; people().forEach((p, i) => { fund[p] = Number(f['f' + i].value) || null; });
         store.update('money', {
           cashTwd: t, cashJpy: j, cashRate: t && j ? t / j : null,
-          cardRate: Number(f.kr.value) || null, cardFee: f.fee.value === '' ? null : Number(f.fee.value), fund,
+          cardRate: Number(f.kr.value) || null, cardFee: f.fee.value === '' ? null : Number(f.fee.value),
         });
         closeSheet(); toast('已儲存');
       };
