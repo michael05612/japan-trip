@@ -885,7 +885,7 @@
   function editExpense(id, preset, opts) {
     const old = id ? (S().expenses || {})[id] : null;
     if (id && !old) return;
-    const e = old || Object.assign({ cat: '飲食', pay: 'cash', payer: me() || people()[0], split: '' }, jstNow(), preset || {});
+    const e = old || Object.assign({ cat: '飲食', pay: 'cash', payer: me() || people()[0], split: me() || '' }, jstNow(), preset || {});
     const eid = id || store.newId();
     const oldN = imgCount(e);
     let imgs = [], imgsChanged = false, loadingImgs = oldN > 0, estTouched = !!(e.tf && e.tf.est);
