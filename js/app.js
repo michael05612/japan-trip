@@ -5,6 +5,7 @@
   const WEEK = ['日', '一', '二', '三', '四', '五', '六'];
   const ME_KEY = 'trip-me';
   const RATE_KEY = 'trip-rate';
+  const TODO_FOLD_KEY = 'trip-todo-fold';
   const TYPE_ICON = { flight: '✈️', train: '🚄', hotel: '🏨', activity: '🎟️', other: '📄' };
   const TYPE_NAME = { flight: '機票', train: '交通', hotel: '住宿', activity: '門票與活動', other: '其他' };
   const CAT_ICON = { 服飾: '👕', 藥妝: '💊', 藥品: '💊', 食品: '🍡', 用品: '🧺', 伴手禮: '🎁', 其他: '🛍️' };
@@ -129,7 +130,14 @@
     const todos = list(S().todos).sort((a, b) => (a.order || 0) - (b.order || 0));
     if (t <= days[0] || todos.some(x => !x.done)) {
       const done = todos.filter(x => x.done).length;
-      html += `<div class="section-title"><h2>出發前待辦</h2><span class="aside">${done} / ${todos.length}</span></div>
+      const allDone = todos.length > 0 && done === todos.length;
+      // 收合：全部打勾就自動收起來；自己按過收合／展開就照自己的，
+      // 但「全部完成」的狀態一改變（例如剛打完最後一個勾），就回到自動
+      const [mFold, mDone] = (localStorage.getItem(TODO_FOLD_KEY) || '').split('|');
+      const folded = mFold && mDone === String(+allDone) ? mFold === '1' : allDone;
+      html += `<button class="section-title fold-head" id="todoFold" aria-expanded="${!folded}"><h2>出發前待辦</h2>
+        <span class="aside">${allDone ? '全部完成 ✓' : `${done} / ${todos.length}`}<span class="fold-btn">${folded ? '展開' : '收合'}</span></span></button>`;
+      if (!folded) html += `
       <div class="card todo-list">${todos.map(x => `
         <div class="todo ${x.done ? 'done' : ''}">
           <button class="check ${x.done ? 'done' : ''}" data-todo="${esc(x.id)}" aria-label="完成">${x.done ? ICON.check : ''}</button>
@@ -182,6 +190,13 @@
       const x = S().todos[b.dataset.todo]; store.set(`todos/${b.dataset.todo}/done`, !x.done);
     });
     el.querySelectorAll('[data-todo-edit]').forEach(b => b.onclick = () => editTodo(b.dataset.todoEdit));
+    const fb = $('#todoFold', el);
+    if (fb) fb.onclick = () => {
+      const todos = list(S().todos); const allDone = todos.length > 0 && todos.every(x => x.done);
+      const nowFolded = fb.getAttribute('aria-expanded') !== 'true';
+      localStorage.setItem(TODO_FOLD_KEY, `${nowFolded ? 0 : 1}|${+allDone}`);
+      renderPlan();
+    };
     const ta = $('#todoAdd', el);
     if (ta) ta.onsubmit = e => {
       e.preventDefault(); const v = ta.t.value.trim(); if (!v) return;
