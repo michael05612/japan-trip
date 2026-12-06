@@ -540,3 +540,59 @@ a.sos-row:active, button.sos-row:active { background: var(--indigo-soft); }
 .form .rc-mi input:checked { background-color: var(--green); border-color: var(--green); background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='none' stroke='white' stroke-width='3.4' stroke-linecap='round' stroke-linejoin='round' d='m5 12.5 4.5 4.5L19 7.5'/%3E%3C/svg%3E"); }
 .rc-mi span { flex: 1; min-width: 0; }
 .rc-mi b { font-size: 14px; color: var(--ink2); }
+
+/* ── 行程：怎麼去、天氣、這晚住 ── */
+.tag.indigo { background: var(--indigo-soft); color: var(--indigo); }
+.wx { display: flex; flex-wrap: wrap; gap: 6px; margin: -2px 0 12px; }
+.wx-c { display: inline-flex; align-items: baseline; gap: 5px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; font-size: 14px; font-variant-numeric: tabular-nums; }
+.wx-c b { font-size: 13px; color: var(--ink2); }
+.wx-c small { font-size: 12px; color: var(--indigo); }
+.wx-none { font-size: 12px; color: var(--muted); }
+.wx-tip { flex-basis: 100%; font-size: 13px; color: #5c4a2a; background: var(--gold-soft); border-radius: 10px; padding: 8px 12px; line-height: 1.6; }
+.stay { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 14px; margin-bottom: 14px; }
+.stay-l { min-width: 0; display: grid; gap: 2px; }
+.stay-l b { font-size: 15px; }
+.stay-l small { font-size: 12px; color: var(--muted); line-height: 1.45; }
+.stay-a { flex: none; display: grid; gap: 6px; }
+.stay-a .btn { height: 32px; font-size: 13px; padding: 0 10px; text-decoration: none; }
+
+/* ── 錢包 ── */
+.wallet { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 14px; margin-top: 10px; }
+.wl-l { min-width: 0; display: grid; gap: 2px; }
+.wl-l b { font: 700 20px/1.3 ui-rounded, -apple-system, sans-serif; font-variant-numeric: tabular-nums; }
+.wl-l b.muted { font-size: 16px; color: var(--muted); }
+.wl-l small { font-size: 12px; color: var(--muted); line-height: 1.45; }
+.wallet.low b { color: var(--red); }
+.wallet + .warn { margin-top: 8px; }
+.wl-log { display: grid; }
+.wl-row { display: grid; grid-template-columns: 1fr auto auto auto; gap: 10px; align-items: center; padding: 8px 2px; border-bottom: 1px solid var(--line); font-size: 14px; }
+.wl-row small { color: var(--muted); font-size: 12px; }
+
+/* ── 說日文 ── */
+.say-btn { height: 30px; padding: 0 10px; border-radius: 15px; font-size: 13px; font-weight: 700; background: var(--indigo-soft); color: var(--indigo); letter-spacing: .06em; }
+.say-form { margin-top: 6px; }
+.say-res { padding: 14px 16px; margin-top: 12px; display: grid; gap: 6px; }
+.say-ja { font: 700 22px/1.45 "Hiragino Sans", "Hiragino Kaku Gothic ProN", sans-serif; }
+.say-read { font-size: 14px; color: var(--indigo); line-height: 1.5; }
+.show-staff .say-read { font-size: 18px; }
+.say-back { font-size: 13px; color: var(--muted); }
+.say-res .btn-row { margin-top: 6px; }
+.say-saved { display: flex; gap: 6px; align-items: stretch; }
+.say-saved > button:first-child { flex: 1; min-width: 0; display: grid; gap: 2px; text-align: left; padding: 11px 14px; border-radius: 12px; background: var(--card); border: 1px solid var(--line); font-size: 13px; color: var(--muted); }
+.say-saved .link-btn { flex: none; padding: 0 8px; border: 0; background: none; color: var(--muted); }
+
+/* ── ＋按鈕：往下滑時收起來 ── */
+.fab { transition: transform .22s ease, opacity .22s ease; }
+.fab.away { transform: translateY(30px) scale(.6); opacity: 0; pointer-events: none; }
+main { padding-bottom: calc(var(--bottom) + 150px); }
+
+/* 頂端按鈕不要被擠成直的 */
+.top-main > div:first-child { min-width: 0; }
+.top-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.top-actions { flex: none; gap: 6px; }
+.top-actions button { white-space: nowrap; flex: none; }
+.me-btn { padding: 0 10px; }
+.top-actions .sos-btn, .top-actions .say-btn { padding: 0 9px; }
+.top-actions .me-btn { padding: 0 9px; }
+.top-sub { font-size: 12px; }
+.wallet .btn, .stay-a .btn { white-space: nowrap; flex: none; }

@@ -38,6 +38,8 @@
   const nowMin = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
   const toMin = t => { if (!t) return null; const [h, m] = t.split(':').map(Number); return h * 60 + m; };
   const mapUrl = q => 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(q);
+  // 從現在的位置搭大眾運輸過去
+  const dirUrl = q => 'https://www.google.com/maps/dir/?api=1&travelmode=transit&destination=' + encodeURIComponent(q);
   const yen = n => '¥' + Number(n).toLocaleString('ja-JP');
   const twd = n => rate ? '約 NT$' + Math.round(n * rate).toLocaleString('zh-TW') : '';
 
@@ -105,6 +107,7 @@
     $('#meBtn').textContent = who || '選身分';
     $('#meBtn').hidden = store.mode === 'nokey';
     $('#sosBtn').hidden = store.mode === 'nokey';
+    $('#sayBtn').hidden = store.mode === 'nokey';
   }
 
   // ════════ 行程 ════════
@@ -166,6 +169,13 @@
     if (info.note) html += `<div class="day-note">${esc(info.note)}</div>`;
 
     const evs = eventsOf(selectedDay);
+    html += weatherHtml(selectedDay, info.city || '', evs);
+    const stay = hotelOn(selectedDay);
+    if (stay) {
+      const st = fieldOf(stay, /車站/), addr = fieldOf(stay, /地址/);
+      html += `<div class="card stay"><div class="stay-l"><small>🏨 這晚住</small><b>${esc(stay.title)}</b>${st ? `<small>${esc(st)}</small>` : ''}</div>
+        <div class="stay-a"><a class="btn small soft" href="${esc(dirUrl(addr || stay.title))}" target="_blank" rel="noopener">🧭 導航回去</a><button class="btn small ghost" data-hotel="${esc(stay.id)}">給司機看</button></div></div>`;
+    }
     const isToday = selectedDay === t; const nm = nowMin();
     const nextId = isToday ? (evs.find(e => toMin(e.time) != null && toMin(e.time) >= nm) || {}).id : null;
     html += evs.length ? `<div class="timeline">${evs.map(e => {
@@ -179,7 +189,8 @@
           <div class="title">${esc(e.title)}</div>
           ${e.note ? `<div class="note">${esc(e.note)}</div>` : ''}
           ${(e.place || tk || e.link) ? `<div class="meta">
-            ${e.place ? `<a class="tag" href="${esc(mapUrl(e.map || e.place))}" target="_blank" rel="noopener" data-stop>${ICON.pin}<span>${esc(e.place)}</span></a>` : ''}
+            ${e.place ? `<a class="tag" href="${esc(mapUrl(e.map || e.place))}" target="_blank" rel="noopener" data-stop>${ICON.pin}<span>${esc(e.place)}</span></a>
+              <a class="tag indigo" href="${esc(dirUrl(e.map || e.place))}" target="_blank" rel="noopener" data-stop>🚃<span>怎麼去</span></a>` : ''}
             ${tk ? `<button class="tag red" data-ticket="${esc(e.ticket)}" data-stop>${ICON.ticket}<span>${esc(tk.title)}</span></button>` : ''}
             ${e.link ? `<a class="tag gold" href="${esc(e.link)}" target="_blank" rel="noopener" data-stop>${ICON.link}<span>${esc(e.linkLabel || '相關連結')}</span></a>` : ''}
           </div>` : ''}
@@ -193,6 +204,7 @@
     el.querySelectorAll('[data-day]').forEach(b => b.onclick = () => { selectedDay = b.dataset.day; renderPlan(); });
     el.querySelectorAll('[data-ev]').forEach(b => b.onclick = ev => { if (ev.target.closest('[data-stop]')) return; editEvent(b.dataset.ev); });
     el.querySelectorAll('[data-ticket]').forEach(b => b.onclick = ev => { ev.stopPropagation(); showTicket(b.dataset.ticket); });
+    el.querySelectorAll('[data-hotel]').forEach(b => b.onclick = () => showHotel(b.dataset.hotel));
     el.querySelectorAll('[data-todo]').forEach(b => b.onclick = () => {
       const x = S().todos[b.dataset.todo]; store.set(`todos/${b.dataset.todo}/done`, !x.done);
     });
@@ -209,6 +221,61 @@
       store.add('todos', { text: v, done: false, order: Date.now() });
     };
     $('#dayEdit', el).onclick = () => editDay(selectedDay);
+  }
+
+  // ── 天氣（Open-Meteo，免金鑰；3 小時更新一次，沒網路用上次的）──
+  const WX_KEY = 'trip-wx';
+  const WX_PLACES = { 京都: [35.0116, 135.7681], 大阪: [34.6937, 135.5023], 奈良: [34.6851, 135.8048] };
+  let wx = null;
+  try { wx = JSON.parse(localStorage.getItem(WX_KEY) || 'null'); } catch (e) { wx = null; }
+  async function loadWeather(force) {
+    if (!force && wx && Date.now() - wx.ts < 3 * 3600e3) return;
+    const names = Object.keys(WX_PLACES);
+    const url = 'https://api.open-meteo.com/v1/forecast?latitude=' + names.map(n => WX_PLACES[n][0]).join(',') + '&longitude=' + names.map(n => WX_PLACES[n][1]).join(',')
+      + '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=Asia%2FTokyo&forecast_days=16';
+    try {
+      const j = await (await fetch(url)).json();
+      const arr = Array.isArray(j) ? j : [j];
+      const data = {};
+      names.forEach((n, i) => { const d = arr[i] && arr[i].daily; if (!d) return;
+        d.time.forEach((day, k) => { (data[day] = data[day] || {})[n] = { c: d.weather_code[k], hi: d.temperature_2m_max[k], lo: d.temperature_2m_min[k], p: d.precipitation_probability_max[k] }; }); });
+      wx = { ts: Date.now(), data };
+      localStorage.setItem(WX_KEY, JSON.stringify(wx));
+      if (view === 'plan' && $('#sheetWrap').hidden) renderPlan();
+    } catch (e) { /* 沒網路就用上次的 */ }
+  }
+  function wxIcon(c) {
+    if (c === 0) return '☀️'; if (c <= 2) return '🌤️'; if (c === 3) return '☁️'; if (c <= 48) return '🌫️';
+    if (c <= 57) return '🌦️'; if (c <= 67) return '🌧️'; if (c <= 77) return '🌨️'; if (c <= 82) return '🌧️'; if (c <= 86) return '🌨️'; return '⛈️';
+  }
+  function weatherHtml(day, city, evs) {
+    const w = wx && wx.data && wx.data[day];
+    const names = Object.keys(WX_PLACES).filter(n => city.includes(n)).sort((a, b) => city.indexOf(a) - city.indexOf(b));
+    if (!names.length) return '';
+    if (!w) return day >= todayStr() ? '<div class="wx"><span class="wx-none">天氣預報大約前 2 週才會出來</span></div>' : '';
+    const got = names.filter(n => w[n]);
+    if (!got.length) return '';
+    const lo = Math.min(...got.map(n => w[n].lo)), p = Math.max(...got.map(n => w[n].p || 0));
+    const snow = got.some(n => (w[n].c >= 71 && w[n].c <= 77) || w[n].c === 85 || w[n].c === 86);
+    const tips = [];
+    if (lo <= 2) tips.push('🧣 很冷：發熱衣、羽絨外套、手套、暖暖包都帶');
+    else if (lo <= 6) tips.push('🧥 偏冷：保暖外套加圍巾');
+    if (snow) tips.push('❄️ 可能下雪，穿防滑的鞋');
+    else if (p >= 60) tips.push('☔ 大概會下雨，記得帶傘');
+    else if (p >= 30) tips.push('🌂 可能下雨，包包放把折傘');
+    if (p >= 30 && evs.some(e => /小火車|トロッコ/.test(e.title || ''))) tips.push('🚃 小火車富貴號是開放車廂，下雨會淋濕、車上不能撐傘，穿防水外套');
+    return `<div class="wx">${got.map(n => `<span class="wx-c"><b>${n}</b> ${wxIcon(w[n].c)} ${Math.round(w[n].lo)}～${Math.round(w[n].hi)}°C<small>降雨 ${w[n].p == null ? '—' : w[n].p}%</small></span>`).join('')}
+      ${tips.length ? `<div class="wx-tip">${tips.join('<br>')}</div>` : ''}</div>`;
+  }
+  // 這天晚上住哪間：住宿票券的副標寫「12/12 ～ 12/16」
+  function hotelOn(day) {
+    const y = day.slice(0, 4);
+    return hotels().find(h => {
+      const m = String(h.sub || '').match(/(\d{1,2})\/(\d{1,2}).*?(\d{1,2})\/(\d{1,2})/);
+      if (!m) return false;
+      const a = `${y}-${pad(m[1])}-${pad(m[2])}`, b = `${y}-${pad(m[3])}-${pad(m[4])}`;
+      return day >= a && day < b;
+    });
   }
 
   function editTodo(id) {
@@ -601,13 +668,16 @@
   function moneyList() {
     const who = curWho();
     const whoBar = `<div class="mini-seg who-seg" style="margin-top:12px">${[...people().map(p => [p, p]), ['all', '兩人合計']].map(([k, n]) => `<button data-who="${esc(k)}" aria-pressed="${who === k}">${esc(n)}</button>`).join('')}</div>`;
-    const bindWho = el => el.querySelectorAll('[data-who]').forEach(b => b.onclick = () => { moneyWho = b.dataset.who; renderMoney(); });
+    const bindWho = el => {
+      el.querySelectorAll('[data-who]').forEach(b => b.onclick = () => { moneyWho = b.dataset.who; renderMoney(); });
+      el.querySelectorAll('[data-wallet]').forEach(b => b.onclick = () => editWallet(b.dataset.wallet));
+    };
     const exps = allExp().filter(e => shareOf(e, who) > 0).sort(byTime);
     const dates = [...new Set(exps.map(e => e.date).filter(Boolean))].sort();
     if (moneyDay !== 'all' && !dates.includes(moneyDay)) moneyDay = 'all';
     const shown = moneyDay === 'all' ? exps : exps.filter(e => e.date === moneyDay);
     if (!exps.length) return {
-      html: whoBar + `<div class="empty card" style="margin-top:12px">${who === 'all' ? '還沒有記帳' : esc(who) + ' 還沒有花費'}<br><br>按右下角 ＋ 記一筆<br><small>沒收據的（寺廟、攤販、食券機、置物櫃）也可以直接記</small></div>
+      html: whoBar + (who !== 'all' ? walletHtml(who) : '') + `<div class="empty card" style="margin-top:12px">${who === 'all' ? '還沒有記帳' : esc(who) + ' 還沒有花費'}<br><br>按右下角 ＋ 記一筆<br><small>沒收據的（寺廟、攤販、食券機、置物櫃）也可以直接記</small></div>
       <button class="btn ghost block" data-mset style="margin-top:12px">設定換匯匯率、刷卡手續費</button>`, bind: bindWho
     };
 
@@ -631,6 +701,7 @@
         <div class="big">${yen(Math.round(sumJ))}</div>
         <div class="small">${sumT != null ? (anyEst ? '約 ' : '') + ntd(sumT) : '台幣要等匯率載入'}・${shown.length} 筆${moneyDay === 'all' && todaySum ? `・今天 ${yen(Math.round(todaySum))}` : ''}</div>
       </div>
+      ${who !== 'all' ? walletHtml(who) : ''}
       <div class="section-title"><h2>花在哪裡</h2><div class="mini-seg">${[['jpy', '日幣'], ['twd', '台幣']].map(([k, n]) => `<button data-cur="${k}" aria-pressed="${moneyCur === k}">${n}</button>`).join('')}</div></div>
       <div class="card bars">${cats.map(x => `<div class="bar-row">
         <div class="bl">${EXP_ICON[x.c] || ''} ${esc(x.c)}</div>
@@ -654,6 +725,51 @@
         el.querySelectorAll('[data-cur]').forEach(b => b.onclick = () => { moneyCur = b.dataset.cur; renderMoney(); });
       }
     };
+  }
+
+  // ── 錢包剩多少：最後一次「出發帶了／點錢包」的金額＋之後提款－之後付的現金 ──
+  const walletLog = p => list(((M().wallet || {})[p] || {}).log).sort((a, b) => a.ts - b.ts);
+  function walletOf(p) {
+    const logs = walletLog(p);
+    if (!logs.length) return null;
+    const base = [...logs].reverse().find(l => l.kind === 'fix' || l.kind === 'start');
+    const from = base ? base.ts : 0;
+    const added = logs.filter(l => l.kind === 'add' && l.ts > from).reduce((s, l) => s + (Number(l.amt) || 0), 0);
+    const spent = allExp().filter(e => e.pay === 'cash' && (e.payer || e.by) === p && (e.ts || 0) > from).reduce((s, e) => s + (Number(e.amount) || 0), 0);
+    return { left: (base ? Number(base.amt) || 0 : 0) + added - spent, base: base ? Number(base.amt) || 0 : 0, kind: base ? base.kind : null, added, spent };
+  }
+  function walletHtml(p) {
+    const w = walletOf(p);
+    if (!w) return `<div class="card wallet"><div class="wl-l"><small>👛 ${esc(p)}的錢包</small><b class="muted">還沒設定</b><small>填出發帶了多少日圓現金，之後記帳選「現金」就會自動扣</small></div><button class="btn small soft" data-wallet="${esc(p)}">設定</button></div>`;
+    const low = w.left < 5000;
+    return `<div class="card wallet ${low ? 'low' : ''}"><div class="wl-l"><small>👛 ${esc(p)}的錢包</small><b>${w.left < 0 ? '算起來不夠了' : '大約剩 ' + yen(w.left)}</b>
+      <small>${w.kind === 'fix' ? '上次點錢包' : '出發帶了'} ${yen(w.base)}${w.added ? `＋提款 ${yen(w.added)}` : ''}－之後付現金 ${yen(w.spent)}</small></div>
+      <button class="btn small soft" data-wallet="${esc(p)}">更新</button></div>
+      ${w.left < 0 ? '<div class="warn">可能有現金花費沒記到，或提款沒記；按「更新」數一下錢包裡實際有多少</div>' : low ? '<div class="warn">現金快用完了：7-11 的 ATM 可以用有開跨國提款的卡領日圓</div>' : ''}`;
+  }
+  function editWallet(p) {
+    const logs = walletLog(p);
+    const KIND = { start: '出發帶了', add: '提款／換錢', fix: '點錢包' };
+    const opts = logs.some(l => l.kind === 'start') ? [['fix', '點錢包（實際剩多少）'], ['add', '提款／換錢']] : [['start', '出發帶了多少'], ['add', '提款／換錢']];
+    openSheet(head(p + '的錢包', '只算日圓現金；記帳時付款方式選「現金」會自動扣') + `<form class="form" id="f">
+      <div>${pick('kind', opts, opts[0][0])}</div>
+      <div class="amount-in"><span>¥</span><input name="amt" type="number" inputmode="numeric" min="0" step="1" required placeholder="0"></div>
+      <div class="hint" id="kh"></div>
+      <button class="btn red block">儲存</button>
+      ${logs.length ? `<div class="pick-label" style="margin-top:6px">紀錄</div><div class="wl-log">${logs.slice(-8).reverse().map(l => `<div class="wl-row"><span>${KIND[l.kind] || ''}</span><span>${yen(l.amt)}</span><small>${new Date(l.ts).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })}</small><button type="button" class="link-btn" data-wdel="${esc(l.id)}">刪除</button></div>`).join('')}</div>` : ''}
+    </form>`, sh => {
+      const f = $('#f', sh);
+      const hint = () => { $('#kh', sh).textContent = { start: '出發時錢包裡的日圓現金', add: '在 ATM 領的、或另外換的日圓', fix: '數一下錢包裡實際有多少，之後從這個數字重新算' }[f.kind.value]; };
+      bindPicks(sh, hint); hint();
+      setTimeout(() => f.amt.focus(), 50);
+      f.onsubmit = e => {
+        e.preventDefault();
+        const amt = Math.round(Number(f.amt.value)); if (!(amt >= 0) || f.amt.value === '') { toast('請填金額'); return; }
+        store.add(`money/wallet/${p}/log`, { kind: f.kind.value, amt, ts: Date.now(), by: me() || null });
+        closeSheet(); toast('已更新錢包');
+      };
+      sh.querySelectorAll('[data-wdel]').forEach(b => b.onclick = () => { if (confirm('刪除這筆錢包紀錄？')) { store.remove(`money/wallet/${p}/log/${b.dataset.wdel}`); closeSheet(); } });
+    });
   }
 
   function expRow(e, who) {
@@ -1366,6 +1482,78 @@
     });
   }
 
+  // ════════ 說日文（萬用「給店員看」）════════
+  const SAY_PRESETS = [
+    ['點餐', [
+      ['兩位，沒有預約。', '二人です。予約はしていません。', 'ふたりです。よやくはしていません。'],
+      ['有中文菜單嗎？', '中国語のメニューはありますか？', 'ちゅうごくごの めにゅーは ありますか？'],
+      ['推薦哪一個？', 'おすすめはどれですか？', 'おすすめは どれですか？'],
+      ['請不要加冰塊。', '氷なしでお願いします。', 'こおりなしで おねがいします。'],
+      ['我們要外帶。', '持ち帰りでお願いします。', 'もちかえりで おねがいします。'],
+      ['麻煩結帳。', 'お会計お願いします。', 'おかいけい おねがいします。'],
+    ]],
+    ['購物', [
+      ['可以刷卡嗎？', 'カードで払えますか？', 'かーどで はらえますか？'],
+      ['這個價格含稅嗎？', 'この値段は税込みですか？', 'この ねだんは ぜいこみですか？'],
+      ['可以免稅嗎？我有帶護照。', '免税できますか？パスポートはあります。', 'めんぜい できますか？ ぱすぽーとは あります。'],
+      ['這兩個可以分開包嗎？', 'これ、別々に包んでもらえますか？', 'これ、べつべつに つつんで もらえますか？'],
+      ['不用袋子，謝謝。', '袋は大丈夫です。', 'ふくろは だいじょうぶです。'],
+      ['請給我收據。', 'レシートをください。', 'れしーとを ください。'],
+    ]],
+    ['問路與其他', [
+      ['請問廁所在哪裡？', 'トイレはどこですか？', 'といれは どこですか？'],
+      ['這附近有投幣置物櫃嗎？', 'この近くにコインロッカーはありますか？', 'この ちかくに こいんろっかーは ありますか？'],
+      ['可以幫我們拍照嗎？', '写真を撮っていただけますか？', 'しゃしんを とって いただけますか？'],
+      ['我想去這裡。', 'ここに行きたいです。', 'ここに いきたいです。'],
+    ]],
+  ];
+  const SAY_SCHEMA = { type: 'object', additionalProperties: false, required: ['ja', 'reading', 'back'], properties: { ja: { type: 'string' }, reading: { type: 'string' }, back: { type: 'string' } } };
+  function showSay(zh, ja, reading) {
+    showBig(`<div class="jp">${esc(ja)}</div>${reading ? `<div class="say-read">${esc(reading)}</div>` : ''}<div class="zh">（${esc(zh)}）</div><div class="tip">點一下關閉</div>`);
+  }
+  function openSay() {
+    const saved = list(S().phrases).sort((a, b) => (b.ts || 0) - (a.ts || 0));
+    let cur = null;
+    openSheet(head('說日文', '打中文翻成有禮貌的日文，全螢幕給對方看') + `
+      <form class="form say-form" id="f">
+        <textarea name="zh" rows="2" placeholder="例如：可以幫我把這兩個分開結帳嗎？"></textarea>
+        <button class="btn red block">翻成日文</button>
+      </form>
+      <div class="ai-status" id="aiSt" hidden></div>
+      <div id="sayOut"></div>
+      ${saved.length ? `<div class="section-title"><h2>我們存的</h2><span class="aside">沒網路也能看</span></div>
+      <div class="sos-phrases">${saved.map(x => `<div class="say-saved"><button data-sv="${esc(x.id)}"><span class="ja">${esc(x.ja)}</span><span>${esc(x.zh)}</span></button><button class="link-btn" data-sdel="${esc(x.id)}" aria-label="刪除">✕</button></div>`).join('')}</div>` : ''}
+      ${SAY_PRESETS.map(([g, arr], gi) => `<div class="section-title"><h2>${esc(g)}</h2></div>
+      <div class="sos-phrases">${arr.map((p, i) => `<button data-pre="${gi}-${i}"><span class="ja">${esc(p[1])}</span><span>${esc(p[0])}</span></button>`).join('')}</div>`).join('')}
+    `, sh => {
+      const f = $('#f', sh), out = $('#sayOut', sh), st = $('#aiSt', sh);
+      const drawOut = () => {
+        out.innerHTML = cur ? `<div class="card say-res"><div class="say-ja">${esc(cur.ja)}</div><div class="say-read">${esc(cur.reading)}</div><div class="say-back">意思：${esc(cur.back)}</div>
+          <div class="btn-row"><button class="btn red" id="sayBig">全螢幕給對方看</button><button class="btn ghost" id="saySave">存起來</button></div></div>` : '';
+        if (!cur) return;
+        $('#sayBig', out).onclick = () => showSay(cur.zh, cur.ja, cur.reading);
+        $('#saySave', out).onclick = () => { store.add('phrases', { zh: cur.zh, ja: cur.ja, reading: cur.reading, by: me() || null, ts: Date.now() }); toast('存好了，沒網路也能看'); openSay(); };
+      };
+      f.onsubmit = async e => {
+        e.preventDefault();
+        const zh = f.zh.value.trim(); if (!zh) return;
+        st.hidden = false; st.textContent = '⏳ 翻譯中…'; cur = null; drawOut();
+        try {
+          const r = await askClaude(null, `把下面這句中文翻成日本人在店裡、路上聽了會覺得自然又有禮貌的日文（です・ます體，簡短）。
+- ja：日文句子
+- reading：整句的平假名讀音，詞和詞之間空一格，方便照著唸
+- back：把你的日文翻回繁體中文，讓我確認意思沒跑掉
+中文：${zh}`, SAY_SCHEMA);
+          if (!document.body.contains(f)) return;
+          cur = { zh, ja: r.ja, reading: r.reading, back: r.back }; st.hidden = true; drawOut();
+        } catch (err) { st.textContent = '⚠️ ' + err.message; }
+      };
+      sh.querySelectorAll('[data-pre]').forEach(b => b.onclick = () => { const [gi, i] = b.dataset.pre.split('-').map(Number); const p = SAY_PRESETS[gi][1][i]; showSay(p[0], p[1], p[2]); });
+      sh.querySelectorAll('[data-sv]').forEach(b => b.onclick = () => { const x = (S().phrases || {})[b.dataset.sv]; if (x) showSay(x.zh, x.ja, x.reading); });
+      sh.querySelectorAll('[data-sdel]').forEach(b => b.onclick = () => { if (confirm('刪除這句？')) { store.remove('phrases/' + b.dataset.sdel); openSay(); } });
+    });
+  }
+
   // 全螢幕大字（點一下關閉）
   function showBig(html, cls) {
     const el = $('#showStaff');
@@ -1539,6 +1727,7 @@
     document.querySelectorAll('.tab').forEach(t => t.setAttribute('aria-current', t.dataset.view === v ? 'page' : 'false'));
     document.querySelectorAll('.view').forEach(s => { s.hidden = s.id !== 'view-' + v; });
     renderFab(); renderView(); window.scrollTo(0, 0);
+    const fab = $('#fab'); if (fab) fab.classList.remove('away');
   }
   function renderFab() {
     let fab = $('#fab');
@@ -1561,6 +1750,15 @@
   document.querySelectorAll('.tab').forEach(t => t.onclick = () => setView(t.dataset.view));
   $('#settingsBtn').onclick = openSettings;
   $('#sosBtn').onclick = openSos;
+  $('#sayBtn').onclick = openSay;
+  // 往下滑時把右下角＋收起來，不擋內容；往上滑或到頂端再出現
+  let lastY = 0;
+  window.addEventListener('scroll', () => {
+    const y = window.scrollY, fab = $('#fab'); if (!fab) return;
+    if (y < 80 || y < lastY - 6) fab.classList.remove('away');
+    else if (y > lastY + 6) fab.classList.add('away');
+    lastY = y;
+  }, { passive: true });
   $('#meBtn').onclick = () => pickMe(true);
   window.addEventListener('store-error', () => toast('同步失敗，請檢查網路'));
   window.addEventListener('hashchange', () => { if (/k=/.test(location.hash) && !location.hash.includes(store.key || '@')) location.reload(); });
@@ -1580,7 +1778,7 @@
   }
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) { hiddenAt = Date.now(); hiddenDay = todayStr(); }
-    else backToToday();
+    else { backToToday(); loadWeather(); }
   });
   window.addEventListener('pageshow', e => { if (e.persisted) backToToday(); });
 
@@ -1593,6 +1791,7 @@
   });
   store.init();
   loadRate();
+  loadWeather();
 
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
     navigator.serviceWorker.register('sw.js').catch(() => { });
