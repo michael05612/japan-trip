@@ -329,6 +329,7 @@
     if (shopCat !== '全部') items = items.filter(x => (x.cat || '其他') === shopCat);
 
     el.innerHTML = `
+      <div class="quick-row"><button class="quick" id="qCam">📷<span>實際要付多少</span></button></div>
       <div class="shop-summary">
         <div class="card stat"><div class="n">${todo.length}</div><div class="l">還沒買</div></div>
         <div class="card stat"><div class="n">${done.length}</div><div class="l">已買</div></div>
@@ -355,6 +356,7 @@
           </div></div>`;
       }).join('')}</div>` : `<div class="empty">${shopFilter === 'done' ? '還沒有買任何東西' : '清單是空的，按右下角 ＋ 新增'}</div>`}`;
 
+    $('#qCam', el).onclick = () => openPriceCam(true);
     el.querySelectorAll('[data-f]').forEach(b => b.onclick = () => { shopFilter = b.dataset.f; renderShop(); });
     el.querySelectorAll('[data-c]').forEach(b => b.onclick = () => { shopCat = b.dataset.c; renderShop(); });
     el.querySelectorAll('[data-item]').forEach(b => b.onclick = ev => { if (ev.target.closest('[data-like],[data-buy]')) return; showItem(b.dataset.item); });
@@ -568,7 +570,10 @@
     const el = $('#view-money');
     const seg = `<div class="seg">${[['list', '花費'], ['settle', '分帳'], ['tax', '退稅']].map(([k, n]) => `<button data-mt="${k}" aria-pressed="${moneyTab === k}">${n}</button>`).join('')}</div>`;
     const body = moneyTab === 'list' ? moneyList() : moneyTab === 'settle' ? moneySettle() : moneyTax();
-    el.innerHTML = seg + body.html;
+    const quick = `<div class="quick-row"><button class="quick" id="qSnap">🧾<span>拍收據記帳</span></button><button class="quick" id="qCam">📷<span>實際要付多少</span></button></div>`;
+    el.innerHTML = quick + seg + body.html;
+    $('#qSnap', el).onclick = () => editExpense(null, null, { snap: true });
+    $('#qCam', el).onclick = () => openPriceCam(true);
     el.querySelectorAll('[data-mt]').forEach(b => b.onclick = () => { moneyTab = b.dataset.mt; renderMoney(); });
     el.querySelectorAll('[data-exp]').forEach(b => b.onclick = () => editExpense(b.dataset.exp));
     el.querySelectorAll('[data-mset]').forEach(b => b.onclick = editMoneySettings);
@@ -747,7 +752,7 @@
     v.hidden = false; v.onclick = () => { v.hidden = true; v.innerHTML = ''; };
   }
 
-  function editExpense(id, preset) {
+  function editExpense(id, preset, opts) {
     const old = id ? (S().expenses || {})[id] : null;
     if (id && !old) return;
     const e = old || Object.assign({ cat: '飲食', pay: 'cash', payer: me() || people()[0], split: '' }, jstNow(), preset || {});
@@ -755,6 +760,7 @@
     let img = null, imgChanged = false, estTouched = !!(e.tf && e.tf.est);
     const tf = e.tf || {};
     openSheet(head(id ? '這筆花費' : '記一筆', id && e.by ? `${e.by} 記的` : '') + `<form class="form" id="f">
+      <div class="ai-status" id="aiSt" hidden></div>
       <div class="amount-in"><span>¥</span><input name="amount" type="number" inputmode="numeric" min="0" step="1" required value="${esc(e.amount || '')}" placeholder="0"></div>
       <div class="tw-line" id="tw"></div>
       <label>店名或買了什麼<input name="title" value="${esc(e.title || '')}" placeholder="例如：一蘭拉麵、伏見稻荷御守"></label>
@@ -801,15 +807,37 @@
         refresh();
       };
       refresh();
-      if (!id) setTimeout(() => f.amount.focus(), 50);
+      if (!id && !(opts && opts.snap)) setTimeout(() => f.amount.focus(), 50);
       const pv = $('#pv', sh), rm = $('#rmImg', sh);
       if (e.img) store.getImg(eid).then(src => { if (imgChanged) return; img = src; pv.innerHTML = src ? `<img src="${src}" alt="">` : '🧾'; }).catch(() => { pv.textContent = '🧾'; });
       pv.onclick = () => { if (img) showImage(img); };
+      const readReceipt = async () => {
+        if (!img) return;
+        if (!aiKey()) { $('#tw', sh).textContent = '💡 到 ⚙ 設定貼上「拍照辨識金鑰」，拍收據就會自動填金額'; return; }
+        const st = $('#aiSt', sh); st.hidden = false; st.textContent = '⏳ 讀收據中，大約 5～15 秒…';
+        try {
+          const r = await askClaude(img, RECEIPT_PROMPT, RECEIPT_SCHEMA);
+          if (!document.body.contains(f)) return;   // 面板已經關掉
+          if (r.total) { f.amount.value = r.total; }
+          if (r.store) f.title.value = r.store;
+          if (/^\d{4}-\d{2}-\d{2}$/.test(r.date)) f.date.value = r.date;
+          if (/^\d{1,2}:\d{2}$/.test(r.time)) f.time.value = r.time.padStart(5, '0');
+          const catBtn = sh.querySelector(`.pick[data-for="cat"] [data-v="${r.category}"]`); if (catBtn) catBtn.click();
+          const items = (r.items || []).filter(x => x.zh || x.ja);
+          if (r.taxfree && !f.tfOn.checked) { f.tfOn.checked = true; f.tfOn.onchange(); }
+          if (r.taxfree && !f.keep.value) f.keep.value = items.map(x => x.zh || x.ja).join('\n');
+          if (items.length && !f.note.value) f.note.value = items.map(x => `${x.zh || x.ja}${x.zh && x.ja && x.zh !== x.ja ? '（' + x.ja + '）' : ''} ${x.price ? yen(x.price) : ''}`.trim()).join('\n');
+          refresh();
+          st.textContent = r.total ? '✅ 已自動填好，請核對金額' : '⚠️ 讀不到總額，請手動輸入';
+        } catch (e) { st.textContent = '⚠️ ' + e.message; }
+      };
       $('#file', sh).onchange = async ev => {
         const file = ev.target.files[0]; if (!file) return;
         try { img = await resizeImage(file, 1100, 0.62); imgChanged = true; pv.innerHTML = `<img src="${img}" alt="">`; rm.hidden = false; }
-        catch (err) { toast('這張照片讀不到，換一張試試'); }
+        catch (err) { toast('這張照片讀不到，換一張試試'); return; }
+        if (!id || !f.amount.value) readReceipt();
       };
+      if (opts && opts.snap) $('#file', sh).click();
       rm.onclick = () => { img = null; imgChanged = true; pv.textContent = '🧾'; rm.hidden = true; };
       f.onsubmit = ev => {
         ev.preventDefault();
@@ -874,6 +902,206 @@
     });
   }
 
+  // ════════ 雲端人工智慧（Claude）看圖 ════════
+  // 金鑰只存在這支手機（localStorage），不會寫進資料庫或 GitHub。
+  const AI_KEY = 'trip-claude-key';
+  const AI_MODEL = 'claude-opus-5-5';
+  const SDK_URL = 'https://esm.sh/@anthropic-ai/sdk';
+  const aiKey = () => localStorage.getItem(AI_KEY) || '';
+  let sdkMod = null;
+  async function claudeClient() {
+    if (!sdkMod) sdkMod = await import(SDK_URL);
+    const Anthropic = sdkMod.default;
+    return { Anthropic, client: new Anthropic({ apiKey: aiKey(), dangerouslyAllowBrowser: true, maxRetries: 1 }) };
+  }
+  function aiErrorText(e, Anthropic) {
+    if (e && e.message === 'NOKEY') return '還沒設定金鑰：右上角 ⚙ 設定 →「拍照辨識金鑰」';
+    if (Anthropic) {
+      if (e instanceof Anthropic.AuthenticationError) return '金鑰不對或已失效，請到設定重新貼上';
+      if (e instanceof Anthropic.PermissionDeniedError) return '這把金鑰沒有權限，請檢查帳號';
+      if (e instanceof Anthropic.RateLimitError) return '用太快或額度用完了，等一下再試，或到帳號加值';
+      if (e instanceof Anthropic.APIConnectionError) return '連不上網路，等有訊號再試';
+      if (e instanceof Anthropic.APIError) return `辨識失敗（${e.status || ''}）：${String(e.message || '').slice(0, 120)}`;
+    }
+    if (e && e.message === 'REFUSED') return '這張照片沒辦法辨識，請手動輸入';
+    return '辨識失敗：' + String((e && e.message) || e).slice(0, 120);
+  }
+  // 傳一張照片＋說明，拿回符合格式的資料
+  async function askClaude(img, prompt, schema) {
+    if (!aiKey()) throw new Error('NOKEY');
+    let mod = null;
+    try {
+      const { Anthropic, client } = await claudeClient(); mod = Anthropic;
+      const m = img.match(/^data:(.+?);base64,(.*)$/);
+      const base = {
+        model: AI_MODEL, max_tokens: 8000,
+        output_config: { effort: 'low', format: { type: 'json_schema', schema } },
+        messages: [{ role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: m[1], data: m[2] } }, { type: 'text', text: prompt }] }],
+      };
+      let res;
+      try {
+        // 被安全機制擋下時，自動改用其他模型再試一次
+        res = await client.beta.messages.create(Object.assign({ betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' }, base));
+      } catch (e) {
+        if (e instanceof Anthropic.BadRequestError) res = await client.messages.create(base);
+        else throw e;
+      }
+      if (res.stop_reason === 'refusal') throw new Error('REFUSED');
+      const t = res.content.find(b => b.type === 'text');
+      if (!t) throw new Error('沒有拿到結果');
+      return JSON.parse(t.text);
+    } catch (e) {
+      console.warn(e);
+      const err = new Error(aiErrorText(e, mod)); err.cause = e; throw err;
+    }
+  }
+
+  const RECEIPT_SCHEMA = {
+    type: 'object', additionalProperties: false,
+    required: ['store', 'date', 'time', 'total', 'category', 'taxfree', 'items'],
+    properties: {
+      store: { type: 'string' },
+      date: { type: 'string' },
+      time: { type: 'string' },
+      total: { type: 'integer' },
+      category: { type: 'string', enum: EXP_CATS },
+      taxfree: { type: 'boolean' },
+      items: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['ja', 'zh', 'price'], properties: { ja: { type: 'string' }, zh: { type: 'string' }, price: { type: 'integer' } } } },
+    },
+  };
+  const RECEIPT_PROMPT = `這是一張在日本拿到的收據或發票。請讀出：
+- store：店名（照收據上的寫法）
+- date：日期，格式 YYYY-MM-DD（和曆「令和8年」＝2026年；讀不到就給空字串）
+- time：時間，格式 HH:MM（讀不到就給空字串）
+- total：實際付款的含稅總額（日圓整數）。看「合計」「お会計」「税込合計」「ご請求額」；不要用「お預り」「お釣り」「小計」。
+- category：從清單選最合適的一個；餐廳、咖啡、お通し、便利商店吃的都算「飲食」；收據上有「免税」「Tax-free」就選「免稅購物」。
+- taxfree：收據是否為免稅（有「免税」「Tax-free」「輸出物品販売」等字樣）
+- items：品項，每項給日文原名 ja、繁體中文翻譯 zh、金額 price（日圓整數，讀不到給 0）。最多 30 項，折扣列不用列。
+中文一律用台灣慣用的繁體中文。`;
+
+  const PRICE_SCHEMA = {
+    type: 'object', additionalProperties: false,
+    required: ['items', 'izakaya', 'service_pct', 'note'],
+    properties: {
+      items: {
+        type: 'array', items: {
+          type: 'object', additionalProperties: false,
+          required: ['ja', 'zh', 'price', 'tax', 'kind', 'addon'],
+          properties: {
+            ja: { type: 'string' }, zh: { type: 'string' }, price: { type: 'integer' },
+            tax: { type: 'string', enum: ['含稅', '未稅', '看不出來'] },
+            kind: { type: 'string', enum: ['餐飲', '食品', '商品'] },
+            addon: { type: 'boolean' },
+          },
+        },
+      },
+      izakaya: { type: 'boolean' },
+      service_pct: { type: 'number' },
+      note: { type: 'string' },
+    },
+  };
+  const PRICE_PROMPT = `這是在日本拍的價格牌、吊牌、菜單或貨架標價。請列出看得到的每個品項：
+- ja：日文原名；zh：台灣繁體中文翻譯（菜名請翻成台灣人看得懂的說法）
+- price：標示的價格（日圓整數）。同時有含稅和未稅價時，用含稅價並把 tax 設為「含稅」。
+- tax：價格是否含稅。看「税込」「内税」→含稅；「税抜」「本体価格」「+税」「外税」→未稅；完全看不出來→看不出來。注意整張菜單底下常有一行「表示価格は税抜です」之類的說明，要套用到全部品項。
+- kind：餐飲（餐廳、居酒屋的菜和飲料）、食品（超市、便利商店的食物飲料）、商品（衣服、藥妝、紀念品等）
+- addon：是不是加購價（例如「+220円でセット」「トッピング +100円」）
+- izakaya：看起來是不是居酒屋或有お通し（小菜費）的店
+- service_pct：有寫服務費就填百分比數字（例如 10），沒有就填 0
+- note：一句話的重要提醒（例如「需另付お通し」「價格為未稅」），沒有就給空字串
+最多列 40 項。`;
+
+  // ── 「實際要付多少」相機 ──
+  let pcState = { items: [], dine: 'in', people: 2, otoshi: 0, service: 0, picked: {} };
+  function taxedPrice(it, dine) {
+    if (it.tax === '含稅' || it.tax === '看不出來') return it.price;
+    const r = it.kind === '商品' ? 0.10 : it.kind === '食品' ? 0.08 : (dine === 'out' ? 0.08 : 0.10);
+    return Math.floor(it.price * (1 + r));
+  }
+  function preTax(it, dine) {
+    if (it.tax === '未稅') return it.price;
+    const r = it.kind === '商品' ? 0.10 : it.kind === '食品' ? 0.08 : (dine === 'out' ? 0.08 : 0.10);
+    return Math.round(it.price / (1 + r));
+  }
+  const cashTw = j => { const r = cashRate(); return r ? ntd(j * r) : ''; };
+  const cardTw = j => { const r = cardRate(); return r ? ntd(j * r * (1 + cardFee() / 100)) : ''; };
+
+  function openPriceCam(autoSnap) {
+    pcState = { items: [], dine: 'in', people: people().length, otoshi: 0, service: 0, picked: {}, note: '', izakaya: false };
+    openSheet(head('實際要付多少', '拍價格牌、吊牌或菜單，算出含稅日幣和台幣') + `<div id="pc"></div>`, sh => {
+      drawPriceCam(sh);
+      if (autoSnap) { const f = $('#pcFile', sh); if (f) f.click(); }
+    });
+  }
+  function drawPriceCam(sh) {
+    const s = pcState, box = $('#pc', sh);
+    const its = s.items;
+    const sum = Object.keys(s.picked).filter(i => s.picked[i]).reduce((a, i) => a + taxedPrice(its[i], s.dine), 0);
+    const pre = Object.keys(s.picked).filter(i => s.picked[i]).reduce((a, i) => a + preTax(its[i], s.dine), 0);
+    const extra = s.izakaya ? (Number(s.otoshi) || 0) * (Number(s.people) || 0) : 0;
+    const subtotal = sum + extra;
+    const total = Math.floor(subtotal * (1 + (Number(s.service) || 0) / 100));
+    const anyFood = its.some(it => it.kind === '餐飲');
+    const anyGoods = its.some(it => it.kind === '商品');
+    box.innerHTML = `
+      <label class="btn red block pc-snap">📷 ${its.length ? '再拍一張' : '拍照或選照片'}<input type="file" accept="image/*" id="pcFile" hidden></label>
+      <div id="pcStatus" class="tw-line" style="margin:8px 4px 0"></div>
+      ${!aiKey() ? `<div class="warn" style="margin-top:10px">還沒設定金鑰，先到右上角 ⚙ 設定 貼上「拍照辨識金鑰」</div>` : ''}
+      ${its.length ? `
+        ${anyFood ? `<div class="pc-opts"><div class="mini-seg">${[['in', '內用 10%'], ['out', '外帶 8%']].map(([k, n]) => `<button data-dine="${k}" aria-pressed="${s.dine === k}">${n}</button>`).join('')}</div>
+          <label class="pc-izk"><input type="checkbox" id="izk" ${s.izakaya ? 'checked' : ''}> 居酒屋（加お通し、服務費）</label></div>` : ''}
+        ${s.izakaya ? `<div class="form pc-izk-box"><div class="two">
+          <label>お通し每人（日圓）<input id="otoshi" type="number" inputmode="numeric" min="0" value="${esc(s.otoshi || '')}" placeholder="例如：500"></label>
+          <label>人數<input id="ppl" type="number" inputmode="numeric" min="1" value="${esc(s.people)}"></label></div>
+          <label>服務費 %<input id="svc" type="number" inputmode="decimal" min="0" value="${esc(s.service || '')}" placeholder="沒有就留空"></label></div>` : ''}
+        ${s.note ? `<div class="warn">💡 ${esc(s.note)}</div>` : ''}
+        <div class="hint-text" style="margin:10px 4px 6px">點品項可以加進合計${anyGoods ? '；同一家店同一天未稅滿 5,000 日圓可以免稅' : ''}</div>
+        <div class="card pc-list">${its.map((it, i) => {
+          const tp = taxedPrice(it, s.dine);
+          return `<button class="pc-item ${s.picked[i] ? 'on' : ''}" data-pi="${i}">
+            <div class="grow"><div class="t1">${esc(it.zh || it.ja)}${it.addon ? ' <span class="mini-tag">加購</span>' : ''}</div>
+              <div class="t2">${esc(it.ja)}・標價 ${yen(it.price)}（${esc(it.tax)}）</div></div>
+            <div class="amt"><div>${yen(tp)}</div><small>現金 ${cashTw(tp)}<br>刷卡 ${cardTw(tp)}</small></div>
+          </button>`;
+        }).join('')}</div>
+        <div class="pc-total card">
+          <div class="row"><span>已選 ${Object.values(s.picked).filter(Boolean).length} 項</span><b>${yen(total)}</b></div>
+          ${extra ? `<div class="row small"><span>含お通し ${yen(s.otoshi)} × ${esc(s.people)} 人</span><span>${yen(extra)}</span></div>` : ''}
+          ${s.service ? `<div class="row small"><span>含服務費 ${esc(s.service)}%</span><span></span></div>` : ''}
+          <div class="row small"><span>現金</span><span>${cashTw(total)}</span></div>
+          <div class="row small"><span>刷卡（含 ${cardFee()}% 手續費）</span><span>${cardTw(total)}</span></div>
+          ${anyGoods && sum ? `<div class="row small"><span>未稅合計</span><span>${yen(pre)} ${pre >= 5000 ? '✅ 已達免稅門檻' : `（還差 ${yen(5000 - pre)} 才能免稅）`}</span></div>` : ''}
+          <button class="btn soft block" id="pcRec" ${total ? '' : 'disabled'} style="margin-top:10px">把這個金額記一筆</button>
+        </div>` : ''}`;
+    $('#pcFile', box).onchange = async ev => {
+      const file = ev.target.files[0]; if (!file) return;
+      const st = $('#pcStatus', box);
+      try {
+        st.textContent = '⏳ 照片處理中…';
+        const img = await resizeImage(file, 1100, 0.7);
+        st.textContent = '⏳ 辨識中，大約 5～15 秒…';
+        const r = await askClaude(img, PRICE_PROMPT, PRICE_SCHEMA);
+        pcState.items = (r.items || []).filter(it => it.price > 0);
+        pcState.izakaya = !!r.izakaya; pcState.service = r.service_pct || 0; pcState.note = r.note || '';
+        pcState.picked = {};
+        if (pcState.items.length === 1) pcState.picked[0] = true;
+        drawPriceCam(sh);
+        if (!pcState.items.length) $('#pcStatus', box).textContent = '找不到價格，換個角度、靠近一點再拍';
+      } catch (e) { st.textContent = '⚠️ ' + e.message; }
+    };
+    box.querySelectorAll('[data-dine]').forEach(b => b.onclick = () => { s.dine = b.dataset.dine; drawPriceCam(sh); });
+    box.querySelectorAll('[data-pi]').forEach(b => b.onclick = () => { s.picked[b.dataset.pi] = !s.picked[b.dataset.pi]; drawPriceCam(sh); });
+    const izk = $('#izk', box); if (izk) izk.onchange = () => { s.izakaya = izk.checked; drawPriceCam(sh); };
+    [['otoshi', 'otoshi'], ['ppl', 'people'], ['svc', 'service']].forEach(([id, k]) => {
+      const inp = $('#' + id, box); if (inp) inp.onchange = () => { s[k] = Number(inp.value) || 0; drawPriceCam(sh); };
+    });
+    const rec = $('#pcRec', box);
+    if (rec) rec.onclick = () => {
+      const names = Object.keys(s.picked).filter(i => s.picked[i]).map(i => its[i].zh || its[i].ja);
+      editExpense(null, { amount: total, title: names.slice(0, 3).join('、') + (names.length > 3 ? ' 等' : ''), cat: its.some(it => it.kind === '商品') ? '購物' : '飲食' });
+    };
+  }
+
   // ════════ 設定、身分、加入 ════════
   function pickMe(force) {
     if (me() && !force) return;
@@ -891,6 +1119,10 @@
         <div class="row"><span>同步</span><span class="v">${store.mode === 'local' ? '本機預覽' : store.online ? '已連線' : '離線（恢復網路後自動同步）'}</span></div>
         <div class="row"><span>版本</span><span class="v">${esc(window.TRIP_APP_VERSION)}</span></div>
       </div>
+      <h3 style="font-size:17px;margin-top:18px">拍照辨識金鑰</h3>
+      <div class="sub">拍收據自動填金額、「實際要付多少」相機要用。金鑰只存在這支手機，不會上傳到資料庫或 GitHub；兩支手機要各貼一次。</div>
+      <form id="keyForm" class="form" style="margin-top:0"><input name="k" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="${aiKey() ? '已設定（貼上新的會取代）' : 'sk-ant-…'}">
+        <div class="btn-row"><button class="btn soft">儲存</button>${aiKey() ? '<button type="button" class="btn ghost" id="keyDel">刪除</button>' : ''}</div></form>
       ${link ? `<h3 style="font-size:17px;margin-top:18px">分享給旅伴</h3>
       <div class="sub">把這個連結傳給對方，用 Safari 打開，就會看到同一份行程。連結就是鑰匙，不要傳給別人。</div>
       <div class="code-box">${esc(link)}</div>
@@ -902,6 +1134,13 @@
       <button class="btn ghost block" id="imp">匯入到雲端</button>` : ''}
     `, sh => {
       $('#sw', sh).onclick = () => pickMe(true);
+      const kf = $('#keyForm', sh);
+      kf.onsubmit = e => {
+        e.preventDefault(); const v = kf.k.value.trim();
+        if (!/^sk-ant-/.test(v)) { toast('金鑰應該是 sk-ant- 開頭'); return; }
+        localStorage.setItem(AI_KEY, v); kf.k.value = ''; toast('已存在這支手機'); openSettings();
+      };
+      const kd = $('#keyDel', sh); if (kd) kd.onclick = () => { if (confirm('從這支手機刪除金鑰？')) { localStorage.removeItem(AI_KEY); openSettings(); } };
       const cl = $('#copyLink', sh); if (cl) cl.onclick = () => copy(link);
       const imp = $('#imp', sh);
       if (imp) imp.onclick = async () => {
