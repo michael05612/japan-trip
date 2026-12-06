@@ -434,3 +434,46 @@ main { padding: 12px 16px calc(var(--bottom) + 96px); max-width: 640px; margin: 
 .tk-sum b { font: 700 24px/1.2 ui-rounded, -apple-system, sans-serif; }
 .tk-help { font-size: 14px; color: var(--ink2); background: var(--gold-soft); border-radius: 12px; padding: 10px 14px; }
 .tk-help b { font-family: "Hiragino Sans", sans-serif; font-size: 16px; }
+
+/* ── 緊急求助 ── */
+.sos-btn { height: 30px; padding: 0 11px; border-radius: 15px; font-size: 13px; font-weight: 700; background: var(--red); color: #fff; letter-spacing: .08em; }
+.sos-btn:active { opacity: .8; }
+.sos-big { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 6px 0 12px; }
+.sos-big a { display: grid; justify-items: center; gap: 2px; padding: 14px 8px 12px; border-radius: 16px; background: var(--red); color: #fff; text-decoration: none; }
+.sos-big a:active { opacity: .85; }
+.sos-big b { font: 800 34px/1.1 ui-rounded, -apple-system, sans-serif; letter-spacing: .04em; }
+.sos-big span { font-size: 15px; font-weight: 700; }
+.sos-big small { font-size: 12px; opacity: .85; }
+.sos-list { display: grid; gap: 8px; }
+.sos-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; text-align: left; padding: 12px 14px; border-radius: 12px; background: var(--card); border: 1px solid var(--line); color: var(--ink); text-decoration: none; font-size: 15px; }
+a.sos-row:active, button.sos-row:active { background: var(--indigo-soft); }
+.sos-row > div { min-width: 0; display: grid; gap: 2px; }
+.sos-row small { font-size: 12px; color: var(--muted); line-height: 1.4; }
+.sos-num { flex: none; font: 700 15px/1.2 ui-rounded, -apple-system, sans-serif; color: var(--indigo); font-variant-numeric: tabular-nums; }
+.sos-go { flex: none; font-size: 13px; font-weight: 600; color: var(--red); }
+.sos-row-wrap { display: flex; align-items: center; gap: 6px; }
+.sos-row-wrap .sos-row { flex: 1; min-width: 0; }
+.sos-row-wrap .link-btn { flex: none; padding: 8px 6px; }
+.sos-list + .btn { margin-top: 10px; }
+.sos-tip { margin-top: 12px; font-size: 13px; color: #5c4a2a; background: var(--gold-soft); border-radius: 12px; padding: 10px 14px; line-height: 1.55; }
+.sos-phrases { display: grid; gap: 8px; }
+.sos-phrases button { display: grid; gap: 2px; text-align: left; padding: 11px 14px; border-radius: 12px; background: var(--card); border: 1px solid var(--line); font-size: 13px; color: var(--muted); }
+.sos-phrases button:active { background: var(--red-soft); }
+.sos-phrases .ja { font: 600 16px/1.4 "Hiragino Sans", "Hiragino Kaku Gothic ProN", sans-serif; color: var(--ink); }
+.sos-med { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; display: grid; gap: 10px; }
+.sos-med-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.sos-med-head b { font-size: 17px; }
+.sos-med-head .small { font-size: 13px; color: var(--muted); }
+.sos-addr { font-size: 18px; font-weight: 700; color: var(--ink2); }
+.show-staff .sos-addr-jp { font-size: 26px; overflow-wrap: anywhere; }
+.sos-hotel-tel { font: 700 22px/1.3 ui-rounded, -apple-system, sans-serif; color: var(--indigo); }
+.form .ja-field { margin-top: -6px; padding-left: 12px; font-weight: 500; }
+.show-staff.med-mode { justify-content: flex-start; align-items: stretch; text-align: left; overflow-y: auto; }
+.med-card { width: 100%; max-width: 560px; margin: 0 auto; display: grid; gap: 0; }
+.med-title { font: 700 28px/1.3 "Hiragino Sans", sans-serif; color: var(--red); margin-bottom: 8px; }
+.med-title small, .med-lead small, .med-row small { display: block; font: 400 13px/1.4 -apple-system, sans-serif; color: var(--muted); }
+.med-lead { font: 600 18px/1.5 "Hiragino Sans", sans-serif; background: var(--red-soft); border-radius: 12px; padding: 10px 14px; margin-bottom: 8px; }
+.med-row { display: grid; grid-template-columns: 7.5em 1fr; gap: 10px; padding: 11px 2px; border-bottom: 1px solid var(--line); }
+.med-row .k { font: 600 15px/1.4 "Hiragino Sans", sans-serif; color: var(--ink2); }
+.med-row .v { font: 700 19px/1.4 "Hiragino Sans", sans-serif; overflow-wrap: anywhere; }
+.med-card .tip-in { text-align: center; font-size: 13px; color: var(--muted); margin-top: 16px; }

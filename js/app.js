@@ -102,6 +102,7 @@
     const who = me();
     $('#meBtn').textContent = who || '選身分';
     $('#meBtn').hidden = store.mode === 'nokey';
+    $('#sosBtn').hidden = store.mode === 'nokey';
   }
 
   // ════════ 行程 ════════
@@ -460,7 +461,7 @@
 
   function showStaff(x) {
     const el = $('#showStaff');
-    el.classList.remove('tk-mode');
+    el.className = 'show-staff';
     el.innerHTML = `${x.img ? `<img src="${esc(x.img)}" alt="">` : ''}
       <div class="jp">${esc(x.jp || x.name)}</div>
       <div class="ask">これはありますか？</div>
@@ -886,17 +887,19 @@
     if (e && e.message === 'REFUSED') return '這張照片沒辦法辨識，請手動輸入';
     return '辨識失敗：' + String((e && e.message) || e).slice(0, 120);
   }
-  // 傳一張照片＋說明，拿回符合格式的資料
+  // 傳一張照片（可不帶）＋說明，拿回符合格式的資料
   async function askClaude(img, prompt, schema) {
     if (!aiKey()) throw new Error('NOKEY');
     let mod = null;
     try {
       const { Anthropic, client } = await claudeClient(); mod = Anthropic;
-      const m = img.match(/^data:(.+?);base64,(.*)$/);
+      const m = img && img.match(/^data:(.+?);base64,(.*)$/);
+      const content = [{ type: 'text', text: prompt }];
+      if (m) content.unshift({ type: 'image', source: { type: 'base64', media_type: m[1], data: m[2] } });
       const base = {
         model: AI_MODEL, max_tokens: 8000,
         output_config: { effort: 'low', format: { type: 'json_schema', schema } },
-        messages: [{ role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: m[1], data: m[2] } }, { type: 'text', text: prompt }] }],
+        messages: [{ role: 'user', content }],
       };
       let res;
       try {
@@ -1200,12 +1203,173 @@
         <button class="btn red block" id="tkClose">完成</button>
       </div>`;
       el.querySelectorAll('[data-step]').forEach(li => li.onclick = () => { done[li.dataset.step] = !done[li.dataset.step]; draw(); });
-      $('#tkClose', el).onclick = () => { el.hidden = true; el.classList.remove('tk-mode'); el.innerHTML = ''; };
+      $('#tkClose', el).onclick = () => { el.hidden = true; el.className = 'show-staff'; el.innerHTML = ''; };
     };
-    el.classList.add('tk-mode');
+    el.className = 'show-staff tk-mode';
     el.onclick = null;
     draw();
     el.hidden = false;
+  }
+
+  // ════════ 緊急求助（沒網路也能看：資料都在手機的離線備份裡）════════
+  const SOS_CALLS = [
+    { tel: '050-3816-2787', name: '日本觀光局旅客熱線', note: '24 小時，有中文。生病、受傷、天災、不知道怎麼辦都能問' },
+    { tel: '090-8794-4568', name: '駐大阪辦事處急難電話', note: '護照遺失、被捕、重大意外；不是急難請勿撥' },
+    { tel: '+886-800-085-095', name: '外交部急難專線（打回台灣）', note: '24 小時，要付國際電話費' },
+    { tel: '#7119', name: '急救諮詢（救急安心センター）', note: '不確定要不要叫救護車時打，日語；京都、大阪都有' },
+  ];
+  const SOS_PHRASES = [
+    ['救急車を呼んでください。', '請幫我叫救護車。'],
+    ['警察を呼んでください。', '請幫我叫警察。'],
+    ['病院に連れて行ってください。', '請帶我去醫院。'],
+    ['気分が悪いです。', '我身體不舒服。'],
+    ['ここが痛いです。', '這裡很痛。（指著痛的地方）'],
+    ['近くの薬局はどこですか？', '附近的藥局在哪裡？'],
+    ['財布をなくしました。', '我的錢包不見了。'],
+    ['スマートフォンをなくしました。', '我的手機不見了。'],
+    ['パスポートをなくしました。', '我的護照不見了。'],
+    ['近くの交番はどこですか？', '附近的派出所在哪裡？'],
+    ['連れとはぐれてしまいました。', '我跟同伴走散了。'],
+    ['電話を貸していただけますか？', '可以借我打一通電話嗎？'],
+    ['日本語が話せません。中国語か英語が話せる方はいますか？', '我不會說日文，有人會說中文或英文嗎？'],
+  ];
+  const MED_FIELDS = [
+    ['nameEn', '護照英文姓名', '氏名', '例：WANG XIAO MING'],
+    ['birth', '出生日期', '生年月日', '例：1995-01-31'],
+    ['blood', '血型', '血液型', '例：A 型'],
+    ['allergy', '過敏', 'アレルギー', '例：盤尼西林、蝦、花生；沒有就寫「無」'],
+    ['meds', '長期用藥', '服用中の薬', '例：氣喘吸入劑'],
+    ['cond', '病史或身體狀況', '持病・既往歴', '例：氣喘、心臟病'],
+    ['contact', '台灣緊急聯絡人', '緊急連絡先（台湾）', '例：媽媽 +886-912-345-678'],
+    ['insurer', '旅平險公司', '旅行保険会社', '例：○○產險'],
+    ['policy', '保單號碼', '保険証券番号', ''],
+    ['insTel', '保險海外急難電話', '保険会社の緊急電話', '保單上寫的海外救援電話'],
+  ];
+  const SOS = () => S().sos || {};
+  const telHref = t => 'tel:' + String(t).replace(/[^\d+]/g, '');
+  const hotels = () => list(S().tickets).filter(t => t.type === 'hotel').sort((a, b) => (a.order || 0) - (b.order || 0));
+  const fieldOf = (t, re) => ((t.fields || []).find(f => re.test(f.k)) || {}).v || '';
+
+  function openSos() {
+    const extra = list(SOS().phones).sort((a, b) => (a.order || 0) - (b.order || 0));
+    const meds = SOS().people || {};
+    // iPhone 不讓網頁撥含 # 的號碼，這種就顯示出來自己撥
+    const callRow = c => /[#*]/.test(c.tel)
+      ? `<div class="sos-row"><div><b>${esc(c.name)}</b><small>${esc(c.note || '')}・要自己在電話撥號</small></div><span class="sos-num">${esc(c.tel)}</span></div>`
+      : `<a class="sos-row" href="${telHref(c.tel)}"><div><b>${esc(c.name)}</b><small>${esc(c.note || '')}</small></div><span class="sos-num">${esc(c.tel)}</span></a>`;
+    openSheet(head('緊急求助', '沒網路也看得到；點號碼直接撥') + `
+      <div class="sos-big">
+        <a href="tel:110"><b>110</b><span>警察</span><small>被偷、被搶、車禍</small></a>
+        <a href="tel:119"><b>119</b><span>救護車・火災</span><small>先說「救急です」</small></a>
+      </div>
+      <div class="sos-list">${SOS_CALLS.map(callRow).join('')}
+        ${extra.map(c => `<div class="sos-row-wrap">${callRow(c)}<button class="link-btn" data-ph="${esc(c.id)}">改</button></div>`).join('')}
+      </div>
+      <button class="btn ghost block" id="addPh">＋ 加電話（信用卡掛失、保險救援…）</button>
+      <div class="sos-tip">旅遊 eSIM 多半只能上網、不能打一般電話。要打上面這些號碼，可以開台灣門號漫遊，或請飯店、店家幫忙撥。</div>
+
+      <div class="section-title"><h2>給別人看</h2><span class="aside">點一下放大</span></div>
+      <div class="sos-phrases">${SOS_PHRASES.map((p, i) => `<button data-phr="${i}"><span class="ja">${esc(p[0])}</span><span>${esc(p[1])}</span></button>`).join('')}</div>
+
+      ${hotels().length ? `<div class="section-title"><h2>回住宿</h2><span class="aside">給司機或路人看</span></div>
+      <div class="sos-list">${hotels().map(h => `<button class="sos-row" data-ho="${esc(h.id)}"><div><b>${esc(h.title)}</b><small>${esc(fieldOf(h, /地址/))}</small></div><span class="sos-go">給司機看 ›</span></button>`).join('')}</div>` : ''}
+
+      <div class="section-title"><h2>醫療卡</h2><span class="aside">就醫時給醫護人員看</span></div>
+      <div class="sos-list">${people().map(p => { const m = meds[p] || {}; const filled = MED_FIELDS.some(([k]) => m[k]);
+        return `<div class="sos-med"><div class="sos-med-head"><b>${esc(p)}</b>${filled ? `<span class="small">${esc([m.blood, m.allergy ? '過敏：' + m.allergy : ''].filter(Boolean).join('・'))}</span>` : '<span class="small">還沒填</span>'}</div>
+          <div class="btn-row">${filled ? `<button class="btn red" data-medshow="${esc(p)}">給醫護人員看</button>` : ''}<button class="btn ghost" data-medit="${esc(p)}">${filled ? '修改' : '填寫'}</button></div></div>`; }).join('')}</div>
+    `, sh => {
+      sh.querySelectorAll('[data-phr]').forEach(b => b.onclick = () => { const [ja, zh] = SOS_PHRASES[+b.dataset.phr]; showBig(`<div class="jp">${esc(ja)}</div><div class="zh">（${esc(zh)}）</div><div class="tip">點一下關閉</div>`); });
+      sh.querySelectorAll('[data-ho]').forEach(b => b.onclick = () => showHotel(b.dataset.ho));
+      sh.querySelectorAll('[data-medshow]').forEach(b => b.onclick = () => showMed(b.dataset.medshow));
+      sh.querySelectorAll('[data-medit]').forEach(b => b.onclick = () => editMed(b.dataset.medit));
+      sh.querySelectorAll('[data-ph]').forEach(b => b.onclick = () => editPhone(b.dataset.ph));
+      $('#addPh', sh).onclick = () => editPhone(null);
+    });
+  }
+
+  // 全螢幕大字（點一下關閉）
+  function showBig(html, cls) {
+    const el = $('#showStaff');
+    el.className = 'show-staff' + (cls ? ' ' + cls : '');
+    el.innerHTML = html;
+    el.hidden = false;
+    el.onclick = () => { el.hidden = true; el.className = 'show-staff'; };
+  }
+
+  function showHotel(id) {
+    const h = (S().tickets || {})[id]; if (!h) return;
+    const addr = fieldOf(h, /地址/), tel = fieldOf(h, /電話$/);
+    showBig(`<div class="ask">ここまでお願いします</div>
+      <div class="zh">（請載我到這裡）</div>
+      <div class="sos-addr">${esc(h.title)}</div>
+      ${addr ? `<div class="jp sos-addr-jp">${esc(addr)}</div>` : ''}
+      ${tel ? `<div class="sos-hotel-tel">☎ ${esc(tel)}</div>` : ''}
+      <div class="tip">點一下關閉</div>`);
+  }
+
+  function showMed(p) {
+    const m = (SOS().people || {})[p] || {};
+    const rows = MED_FIELDS.filter(([k]) => m[k] || m[k + 'Ja']).map(([k, zh, ja]) =>
+      `<div class="med-row"><div class="k">${esc(ja)}<small>${esc(zh)}</small></div><div class="v">${esc(m[k + 'Ja'] || m[k])}${m[k + 'Ja'] && m[k + 'Ja'] !== m[k] ? `<small>${esc(m[k])}</small>` : ''}</div></div>`).join('');
+    showBig(`<div class="med-card">
+      <div class="med-title">医療情報<small>醫療資料</small></div>
+      <div class="med-lead">台湾から来た旅行者です。日本語が話せません。<small>我是台灣來的旅客，不會說日文。</small></div>
+      ${rows}
+      <div class="tip-in">點一下關閉</div></div>`, 'med-mode');
+  }
+
+  function editMed(p) {
+    const m = (SOS().people || {})[p] || {};
+    const needJa = ['allergy', 'meds', 'cond'];
+    openSheet(head(p + ' 的醫療卡', '存在你們兩人的行程資料裡，不會放到公開網站') + `<form class="form" id="f">
+      ${MED_FIELDS.map(([k, zh, , ph]) => `<label>${esc(zh)}<input name="${k}" value="${esc(m[k] || '')}" placeholder="${esc(ph)}" ${k === 'nameEn' ? 'autocapitalize="characters"' : ''} ${k === 'insTel' ? 'inputmode="tel"' : ''}></label>
+        ${needJa.includes(k) ? `<label class="ja-field">↳ 日文 <span class="hint">給醫護人員看的，可按下方自動翻譯</span><input name="${k}Ja" value="${esc(m[k + 'Ja'] || '')}"></label>` : ''}`).join('')}
+      <div class="ai-status" id="aiSt" hidden></div>
+      <button type="button" class="btn soft block" id="tr">自動翻成日文（要網路）</button>
+      <div class="btn-row"><button class="btn red">儲存</button></div>
+    </form>`, sh => {
+      const f = $('#f', sh);
+      $('#tr', sh).onclick = async () => {
+        const src = {}; needJa.forEach(k => { if (f[k].value.trim()) src[k] = f[k].value.trim(); });
+        if (!Object.keys(src).length) { toast('先填過敏、用藥或病史'); return; }
+        const st = $('#aiSt', sh); st.hidden = false; st.textContent = '⏳ 翻譯中…';
+        try {
+          const r = await askClaude(null, `把下面這些醫療資訊翻成日本醫護人員看得懂的日文（用日本常用的醫學名稱，簡短，不加說明）。「無」翻成「なし」。\n${JSON.stringify(src)}`,
+            { type: 'object', properties: Object.fromEntries(needJa.map(k => [k, { type: 'string' }])), required: needJa, additionalProperties: false });
+          needJa.forEach(k => { if (src[k] && r[k]) f[k + 'Ja'].value = r[k]; });
+          st.textContent = '翻好了，看一下沒問題就儲存';
+        } catch (e) { st.textContent = e.message; }
+      };
+      f.onsubmit = e => {
+        e.preventDefault();
+        const data = {};
+        MED_FIELDS.forEach(([k]) => { const v = f[k].value.trim(); if (v) data[k] = v; });
+        needJa.forEach(k => { const v = f[k + 'Ja'].value.trim(); if (v && data[k]) data[k + 'Ja'] = v; });
+        store.set('sos/people/' + p, Object.keys(data).length ? data : null);
+        toast('已儲存'); openSos();
+      };
+    });
+  }
+
+  function editPhone(id) {
+    const c = id ? (SOS().phones || {})[id] || {} : {};
+    openSheet(head(id ? '修改電話' : '加電話') + `<form class="form" id="f">
+      <label>名稱<input name="name" value="${esc(c.name || '')}" placeholder="例：國泰信用卡掛失" required></label>
+      <label>電話 <span class="hint">從日本撥打的號碼，例如 +886-2-1234-5678</span><input name="tel" inputmode="tel" value="${esc(c.tel || '')}" required></label>
+      <label>備註<input name="note" value="${esc(c.note || '')}" placeholder="例：卡片背面也有"></label>
+      <div class="btn-row">${id ? '<button type="button" class="btn danger" id="del">刪除</button>' : ''}<button class="btn red">儲存</button></div>
+    </form>`, sh => {
+      const f = $('#f', sh);
+      f.onsubmit = e => {
+        e.preventDefault();
+        const data = { name: f.name.value.trim(), tel: f.tel.value.trim(), note: f.note.value.trim() || null, order: c.order || Date.now() };
+        if (id) store.set('sos/phones/' + id, data); else store.add('sos/phones', data);
+        toast('已儲存'); openSos();
+      };
+      const del = $('#del', sh);
+      if (del) del.onclick = () => { if (confirm('刪除這支電話？')) { store.remove('sos/phones/' + id); openSos(); } };
+    });
   }
 
   // ════════ 設定、身分、加入 ════════
@@ -1318,6 +1482,7 @@
 
   document.querySelectorAll('.tab').forEach(t => t.onclick = () => setView(t.dataset.view));
   $('#settingsBtn').onclick = openSettings;
+  $('#sosBtn').onclick = openSos;
   $('#meBtn').onclick = () => pickMe(true);
   window.addEventListener('store-error', () => toast('同步失敗，請檢查網路'));
   window.addEventListener('hashchange', () => { if (/k=/.test(location.hash) && !location.hash.includes(store.key || '@')) location.reload(); });
