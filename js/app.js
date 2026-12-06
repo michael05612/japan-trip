@@ -59,10 +59,30 @@
     });
   }
 
-  function toast(msg) {
+  function toast(msg, act, ms) {
     const t = $('#toast'); t.textContent = msg; t.hidden = false;
-    clearTimeout(toast._t); toast._t = setTimeout(() => { t.hidden = true; }, 2200);
+    if (act) { const b = document.createElement('button'); b.type = 'button'; b.className = 'toast-act'; b.textContent = act.label; b.onclick = () => { t.hidden = true; act.run(); }; t.appendChild(b); }
+    t.classList.toggle('has-act', !!act);
+    clearTimeout(toast._t); toast._t = setTimeout(() => { t.hidden = true; }, ms || 2200);
   }
+
+  // 刪除後可復原：先記下原本的樣子再改，跳出「復原」6 秒；時間到才做收尾（例如刪收據照片）
+  const UNDO_MS = 6000;
+  let undoPending = null;
+  function commitUndo() { const u = undoPending; undoPending = null; if (u) { clearTimeout(u.t); if (u.later) u.later(); } }
+  function undoable(msg, changes, later) {
+    commitUndo();
+    const before = changes.map(([path]) => { const v = store.get(path); return [path, v == null ? null : JSON.parse(JSON.stringify(v))]; });
+    changes.forEach(([path, val]) => store.set(path, val));
+    const u = undoPending = { later, t: setTimeout(commitUndo, UNDO_MS) };
+    toast(msg, { label: '復原', run: () => {
+      if (undoPending !== u) return;
+      clearTimeout(u.t); undoPending = null;
+      before.forEach(([path, v]) => store.set(path, v));
+      toast('已復原');
+    } }, UNDO_MS);
+  }
+  window.addEventListener('pagehide', commitUndo);
   async function copy(text) {
     try { await navigator.clipboard.writeText(text); toast('已複製'); }
     catch (e) { prompt('長按複製：', text); }
@@ -285,7 +305,7 @@
       <div class="btn-row"><button type="button" class="btn danger" id="del">刪除</button><button class="btn red">儲存</button></div></form>`, sh => {
       const f = $('#f', sh);
       f.onsubmit = e => { e.preventDefault(); store.update('todos/' + id, { text: f.text.value.trim(), note: f.note.value.trim() || null }); closeSheet(); };
-      $('#del', sh).onclick = () => { if (confirm('刪除這個待辦？')) { store.remove('todos/' + id); closeSheet(); } };
+      $('#del', sh).onclick = () => { if (confirm('刪除這個待辦？')) { undoable('已刪除待辦', [['todos/' + id, null]]); closeSheet(); } };
     });
   }
 
@@ -330,7 +350,7 @@
         selectedDay = data.date; closeSheet();
       };
       const del = $('#del', sh);
-      if (del) del.onclick = () => { if (confirm('刪除這個行程？')) { store.remove('events/' + id); closeSheet(); } };
+      if (del) del.onclick = () => { if (confirm('刪除這個行程？')) { undoable('已刪除行程', [['events/' + id, null]]); closeSheet(); } };
     });
   }
 
@@ -400,7 +420,7 @@
         closeSheet(); toast('已儲存');
       };
       const del = $('#del', sh);
-      if (del) del.onclick = () => { if (confirm('刪除這張票券？')) { store.remove('tickets/' + id); closeSheet(); } };
+      if (del) del.onclick = () => { if (confirm('刪除這張票券？')) { undoable('已刪除票券', [['tickets/' + id, null]]); closeSheet(); } };
     });
   }
 
@@ -469,8 +489,9 @@
       const linked = x.expense && (S().expenses || {})[x.expense];
       const fromReceipt = !linked && x.receipt && (S().expenses || {})[x.receipt];
       if (confirm(`把「${x.name}」改回還沒買？${linked ? '（記帳裡的那筆也會一起刪掉）' : fromReceipt ? '（收據那筆記帳會保留）' : ''}`)) {
-        if (linked) { store.remove('expenses/' + x.expense); removeExpImgs(x.expense, linked); }
-        store.update('shopping/' + id, { bought: false, price: null, boughtBy: null, boughtAt: null, boughtWhere: null, expense: null, receipt: null });
+        const ch = ['bought', 'price', 'boughtBy', 'boughtAt', 'boughtWhere', 'expense', 'receipt'].map(k => [`shopping/${id}/${k}`, null]);
+        if (linked) ch.push(['expenses/' + x.expense, null]);
+        undoable(`「${x.name}」改回還沒買`, ch, linked ? () => removeExpImgs(x.expense, linked) : null);
       }
       return;
     }
@@ -603,7 +624,7 @@
         closeSheet(); toast('已儲存');
       };
       const del = $('#del', sh);
-      if (del) del.onclick = () => { if (confirm(`刪除「${x.name}」？`)) { store.remove('shopping/' + id); closeSheet(); } };
+      if (del) del.onclick = () => { if (confirm(`刪除「${x.name}」？`)) { undoable(`已刪除「${x.name}」`, [['shopping/' + id, null]]); closeSheet(); } };
     });
   }
 
@@ -648,6 +669,17 @@
   }
   const curWho = () => { if (!moneyWho || (moneyWho !== 'all' && !people().includes(moneyWho))) moneyWho = me() || 'all'; return moneyWho; };
 
+  const sheetLink = () => M().sheetUrl ? `<a class="link-btn" href="${esc(M().sheetUrl)}" target="_blank" rel="noopener">📊 試算表</a>` : '';
+
+  // 記帳一有變動（確定存到雲端之後），通知 Google 試算表馬上同步；沒設定網址就靠試算表自己每分鐘檢查
+  let sheetPingT = null;
+  window.addEventListener('store-saved', ev => {
+    if (!/^(expenses|money\/(cash|card))/.test(ev.detail || '')) return;
+    const hook = M().sheetHook; if (!hook) return;
+    clearTimeout(sheetPingT);
+    sheetPingT = setTimeout(() => fetch(hook + '?t=' + Date.now(), { mode: 'no-cors', cache: 'no-store' }).catch(() => { }), 1500);
+  });
+
   function renderMoney() {
     const el = $('#view-money');
     if (!['list', 'tax'].includes(moneyTab)) moneyTab = 'list';
@@ -677,7 +709,7 @@
     const shown = moneyDay === 'all' ? exps : exps.filter(e => e.date === moneyDay);
     if (!exps.length) return {
       html: whoBar + (who !== 'all' ? walletHtml(who) : '') + `<div class="empty card" style="margin-top:12px">${who === 'all' ? '還沒有記帳' : esc(who) + ' 還沒有花費'}<br><br>按右下角 ＋ 記一筆<br><small>沒收據的（寺廟、攤販、食券機、置物櫃）也可以直接記</small></div>
-      <button class="btn ghost block" data-mset style="margin-top:12px">設定換匯匯率、刷卡手續費</button>`, bind: bindWho
+      <button class="btn ghost block" data-mset style="margin-top:12px">設定換匯匯率、刷卡手續費</button>${M().sheetUrl ? `<a class="btn ghost block" style="margin-top:8px" href="${esc(M().sheetUrl)}" target="_blank" rel="noopener">📊 打開記帳試算表</a>` : ''}`, bind: bindWho
     };
 
     const ratio = e => shareOf(e, who) / (Number(e.amount) || 1);
@@ -706,7 +738,7 @@
         <div class="bl">${EXP_ICON[x.c] || ''} ${esc(x.c)}</div>
         <div class="bt"><div class="bf" style="width:${Math.max(2, x.v / max * 100).toFixed(1)}%"></div></div>
         <div class="bv">${fmt(x.v)}</div></div>`).join('')}</div>
-      <div class="section-title"><h2>明細</h2><button class="aside link-btn" data-mset>匯率設定</button></div>`;
+      <div class="section-title"><h2>明細</h2><span class="aside">${sheetLink()}<button class="link-btn" data-mset>匯率設定</button></span></div>`;
 
     const byDate = {};
     shown.forEach(e => { (byDate[e.date || ''] = byDate[e.date || ''] || []).push(e); });
@@ -767,7 +799,7 @@
         store.add(`money/wallet/${p}/log`, { kind: f.kind.value, amt, ts: Date.now(), by: me() || null });
         closeSheet(); toast('已更新錢包');
       };
-      sh.querySelectorAll('[data-wdel]').forEach(b => b.onclick = () => { if (confirm('刪除這筆錢包紀錄？')) { store.remove(`money/wallet/${p}/log/${b.dataset.wdel}`); closeSheet(); } });
+      sh.querySelectorAll('[data-wdel]').forEach(b => b.onclick = () => { if (confirm('刪除這筆錢包紀錄？')) { undoable('已刪除錢包紀錄', [[`money/wallet/${p}/log/${b.dataset.wdel}`, null]]); closeSheet(); } });
     });
   }
 
@@ -1012,10 +1044,10 @@
       const del = $('#del', sh);
       if (del) del.onclick = () => {
         if (!confirm('刪除這筆花費？')) return;
-        store.remove('expenses/' + id);
-        removeExpImgs(id, e);
-        if (e.shop && (S().shopping || {})[e.shop]) store.set(`shopping/${e.shop}/expense`, null);
-        (e.shopItems || []).forEach(sid => { const x = (S().shopping || {})[sid]; if (x && x.receipt === id) store.set(`shopping/${sid}/receipt`, null); });
+        const ch = [['expenses/' + id, null]];
+        if (e.shop && (S().shopping || {})[e.shop]) ch.push([`shopping/${e.shop}/expense`, null]);
+        (e.shopItems || []).forEach(sid => { const x = (S().shopping || {})[sid]; if (x && x.receipt === id) ch.push([`shopping/${sid}/receipt`, null]); });
+        undoable(`已刪除 ${e.title || '這筆花費'}`, ch, () => removeExpImgs(id, e));
         closeSheet();
       };
     });
@@ -1034,6 +1066,7 @@
         <label>刷卡匯率 <span class="hint">留空用每日匯率</span><input name="kr" type="number" inputmode="decimal" step="0.0001" min="0" value="${esc(m.cardRate || '')}" placeholder="${rate ? rate.toFixed(4) : ''}"></label>
         <label>海外手續費 % <input name="fee" type="number" inputmode="decimal" step="0.1" min="0" value="${esc(m.cardFee == null ? 1.5 : m.cardFee)}"></label>
       </div>
+      <label>記帳試算表即時同步網址 <span class="hint">選填，設定一次兩人都會用</span><input name="hook" type="url" inputmode="url" value="${esc(m.sheetHook || '')}" placeholder="例：https://script.google.com/macros/s/…/exec"></label>
       <button class="btn red block">儲存</button>
     </form>`, sh => {
       const f = $('#f', sh);
@@ -1041,11 +1074,14 @@
       f.ct.oninput = show; f.cj.oninput = show; show();
       f.onsubmit = ev => {
         ev.preventDefault();
+        const hook = f.hook.value.trim();
+        if (hook && !/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(hook)) { toast('同步網址格式不對，要是 script.google.com 開頭、/exec 結尾'); return; }
         const t = Number(f.ct.value) || null, j = Number(f.cj.value) || null;
         store.update('money', {
           cashTwd: t, cashJpy: j, cashRate: t && j ? t / j : null,
           cardRate: Number(f.kr.value) || null, cardFee: f.fee.value === '' ? null : Number(f.fee.value),
         });
+        if (hook !== (m.sheetHook || '')) store.set('money/sheetHook', hook || null);
         closeSheet(); toast('已儲存');
       };
     });
@@ -1549,7 +1585,7 @@
       };
       sh.querySelectorAll('[data-pre]').forEach(b => b.onclick = () => { const [gi, i] = b.dataset.pre.split('-').map(Number); const p = SAY_PRESETS[gi][1][i]; showSay(p[0], p[1], p[2]); });
       sh.querySelectorAll('[data-sv]').forEach(b => b.onclick = () => { const x = (S().phrases || {})[b.dataset.sv]; if (x) showSay(x.zh, x.ja, x.reading); });
-      sh.querySelectorAll('[data-sdel]').forEach(b => b.onclick = () => { if (confirm('刪除這句？')) { store.remove('phrases/' + b.dataset.sdel); openSay(); } });
+      sh.querySelectorAll('[data-sdel]').forEach(b => b.onclick = () => { if (confirm('刪除這句？')) { undoable('已刪除這句', [['phrases/' + b.dataset.sdel, null]]); openSay(); } });
     });
   }
 
@@ -1633,7 +1669,7 @@
         toast('已儲存'); openSos();
       };
       const del = $('#del', sh);
-      if (del) del.onclick = () => { if (confirm('刪除這支電話？')) { store.remove('sos/phones/' + id); openSos(); } };
+      if (del) del.onclick = () => { if (confirm('刪除這支電話？')) { undoable('已刪除電話', [['sos/phones/' + id, null]]); openSos(); } };
     });
   }
 

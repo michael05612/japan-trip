@@ -114,7 +114,9 @@
     if (!tripRef) return Promise.reject(new Error('還沒連上雲端'));
     // 先改畫面，雲端稍後同步（離線時 Firebase 會排隊，恢復網路自動送出）
     setAt(state, path, val); saveCache(); emit();
-    return tripRef.child(path).set(val).catch(e => { console.warn(e); window.dispatchEvent(new CustomEvent('store-error', { detail: e })); });
+    return tripRef.child(path).set(val)
+      .then(() => window.dispatchEvent(new CustomEvent('store-saved', { detail: path })))
+      .catch(e => { console.warn(e); window.dispatchEvent(new CustomEvent('store-error', { detail: e })); });
   }
 
   window.store = {
