@@ -131,10 +131,14 @@
     if (t <= days[0] || todos.some(x => !x.done)) {
       const done = todos.filter(x => x.done).length;
       const allDone = todos.length > 0 && done === todos.length;
-      // 收合：全部打勾就自動收起來；自己按過收合／展開就照自己的，
-      // 但「全部完成」的狀態一改變（例如剛打完最後一個勾），就回到自動
-      const [mFold, mDone] = (localStorage.getItem(TODO_FOLD_KEY) || '').split('|');
-      const folded = mFold && mDone === String(+allDone) ? mFold === '1' : allDone;
+      // 收合：每次變成「全部打勾」就自動收起來（另一支手機打勾也算）；
+      // 自己按收合／展開就照自己的，直到下一次「全部完成」的狀態改變
+      if (localStorage.getItem(TODO_FOLD_KEY + '-all') !== String(+allDone)) {
+        localStorage.setItem(TODO_FOLD_KEY + '-all', String(+allDone));
+        localStorage.removeItem(TODO_FOLD_KEY);
+      }
+      const manual = localStorage.getItem(TODO_FOLD_KEY);
+      const folded = manual ? manual === '1' : allDone;
       html += `<button class="section-title fold-head" id="todoFold" aria-expanded="${!folded}"><h2>出發前待辦</h2>
         <span class="aside">${allDone ? '全部完成 ✓' : `${done} / ${todos.length}`}<span class="fold-btn">${folded ? '展開' : '收合'}</span></span></button>`;
       if (!folded) html += `
@@ -192,9 +196,8 @@
     el.querySelectorAll('[data-todo-edit]').forEach(b => b.onclick = () => editTodo(b.dataset.todoEdit));
     const fb = $('#todoFold', el);
     if (fb) fb.onclick = () => {
-      const todos = list(S().todos); const allDone = todos.length > 0 && todos.every(x => x.done);
       const nowFolded = fb.getAttribute('aria-expanded') !== 'true';
-      localStorage.setItem(TODO_FOLD_KEY, `${nowFolded ? 0 : 1}|${+allDone}`);
+      localStorage.setItem(TODO_FOLD_KEY, nowFolded ? '0' : '1');
       renderPlan();
     };
     const ta = $('#todoAdd', el);

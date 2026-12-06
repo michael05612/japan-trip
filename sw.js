@@ -1,5 +1,5 @@
 // 離線用：先試網路，沒網路就拿上次存的檔案
-const CACHE = 'trip-2026-12-07.0344';
+const CACHE = 'trip-2026-12-07.0352';
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(['./', 'index.html', 'css/style.css', 'js/app.js', 'js/store.js', 'js/config.js', 'js/version.js', 'icons/icon-180.png'])).catch(() => { }));
   self.skipWaiting();
