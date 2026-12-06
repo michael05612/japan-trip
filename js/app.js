@@ -525,7 +525,7 @@
     '看到綠燈才去託運行李；紅燈就帶著商品到海關櫃台',
     '退稅入帳後，回來這裡填「實際退到多少」',
   ];
-  let moneyTab = 'list', moneyDay = 'all', moneyCur = 'jpy';
+  let moneyTab = 'list', moneyDay = 'all', moneyCur = 'jpy', showDiff = false;
 
   const M = () => S().money || {};
   const ntd = n => 'NT$' + Math.round(n).toLocaleString('zh-TW');
@@ -574,7 +574,7 @@
     el.innerHTML = quick + seg + body.html;
     $('#qSnap', el).onclick = () => editExpense(null, null, { snap: true });
     $('#qCam', el).onclick = () => openPriceCam(true);
-    el.querySelectorAll('[data-mt]').forEach(b => b.onclick = () => { moneyTab = b.dataset.mt; renderMoney(); });
+    el.querySelectorAll('[data-mt]').forEach(b => b.onclick = () => { moneyTab = b.dataset.mt; showDiff = false; renderMoney(); });
     el.querySelectorAll('[data-exp]').forEach(b => b.onclick = () => editExpense(b.dataset.exp));
     el.querySelectorAll('[data-mset]').forEach(b => b.onclick = editMoneySettings);
     if (body.bind) body.bind(el);
@@ -630,7 +630,7 @@
 
   function expRow(e) {
     const who = e.payer === FUND ? '基金付' : `${esc(e.payer || '')}付`;
-    const whose = e.split ? `・算${esc(e.split)}的` : '';
+    const whose = e.split ? `・${esc(e.split)}的` : '';
     return `<button class="exp" data-exp="${esc(e.id)}">
       <div class="ico">${EXP_ICON[e.cat] || '📦'}</div>
       <div class="grow">
@@ -649,21 +649,22 @@
     if (bal[a] > 0.5) debt = { from: b, to: a, amt: Math.round(bal[a]) };
     else if (bal[b] > 0.5) debt = { from: a, to: b, amt: Math.round(bal[b]) };
     const cr = cashRate();
+    // 用委婉的說法：不寫誰欠誰，改成「下一筆換誰請」；差額要點開才看得到
     html = `<div class="hero settle-hero">${debt ? `
-        <div class="label">目前要結清</div>
-        <div class="big">${esc(debt.from)} → ${esc(debt.to)}</div>
-        <div class="amount">${yen(debt.amt)}</div>
-        <div class="small">${cr ? '約 ' + ntd(debt.amt * cr) + '（用現金匯率換算）' : ''}</div>` : `
-        <div class="label">目前</div><div class="big">兩不相欠 🎉</div>`}
+        <div class="label">最近 ${esc(debt.to)} 先墊得比較多</div>
+        <div class="big">下一筆換 ${esc(debt.from)} 請 ☕</div>
+        ${showDiff ? `<div class="small">差額 ${yen(debt.amt)}${cr ? '・約 ' + ntd(debt.amt * cr) : ''}<br>接下來讓 ${esc(debt.from)} 多付幾筆，自然就打平了</div>`
+          : `<button class="peek" id="peek">看差額</button>`}` : `
+        <div class="label">我們的帳</div><div class="big">剛剛好 ✨</div><div class="small">兩個人付的差不多</div>`}
       </div>
-      ${debt ? `<button class="btn red block" id="settleBtn" style="margin-top:10px">已經還了，記一筆還款</button>` : ''}
-      <div class="section-title"><h2>各自的狀況</h2><span class="aside">日幣</span></div>
+      ${debt && showDiff ? `<button class="btn ghost block" id="settleBtn" style="margin-top:10px">已經補上了，記一筆</button>` : ''}
+      <div class="section-title"><h2>兩人的花費</h2><span class="aside">日幣</span></div>
       <div class="card settle-table">
         <div class="st-row st-head"><span></span>${ps.map(p => `<span>${esc(p)}</span>`).join('')}</div>
-        <div class="st-row"><span>自己付的</span>${ps.map(p => `<span>${yen(Math.round(paid[p]))}</span>`).join('')}</div>
-        <div class="st-row"><span>自己該負擔</span>${ps.map(p => `<span>${yen(Math.round(own[p]))}</span>`).join('')}</div>
+        <div class="st-row"><span>先付的</span>${ps.map(p => `<span>${yen(Math.round(paid[p]))}</span>`).join('')}</div>
+        <div class="st-row"><span>分到的</span>${ps.map(p => `<span>${yen(Math.round(own[p]))}</span>`).join('')}</div>
       </div>
-      <div class="hint-text">「算誰的」選「兩人平分」的花費各負擔一半；只算某人的就全部算他的。</div>`;
+      <div class="hint-text">「算誰的」選「兩人平分」的各算一半；選某個人的就算那個人的。</div>`;
     if (fundOn()) {
       const f = M().fund || {};
       html += `<div class="section-title"><h2>共同基金</h2><button class="aside link-btn" data-mset>設定</button></div>
@@ -676,19 +677,20 @@
       html += `<button class="btn ghost block" data-mset style="margin-top:16px">開啟共同基金（兩人各放一筆錢，花費自動扣）</button>`;
     }
     const settles = list(S().expenses).filter(e => e.kind === 'settle').sort((x, y) => (y.ts || 0) - (x.ts || 0));
-    if (settles.length) html += `<div class="section-title"><h2>還款紀錄</h2></div><div class="card exp-list">${settles.map(s => `
-      <div class="exp"><div class="ico">💸</div><div class="grow"><div class="t1">${esc(s.from)} 還給 ${esc(s.to)}</div><div class="t2">${s.date ? dayLabel(s.date) : ''} ${esc(s.time || '')}</div></div>
+    if (settles.length) html += `<div class="section-title"><h2>補上的紀錄</h2></div><div class="card exp-list">${settles.map(s => `
+      <div class="exp"><div class="ico">💸</div><div class="grow"><div class="t1">${esc(s.from)} 補給 ${esc(s.to)}</div><div class="t2">${s.date ? dayLabel(s.date) : ''} ${esc(s.time || '')}</div></div>
       <div class="amt"><div>${yen(s.amount)}</div><small><button class="link-btn" data-unsettle="${esc(s.id)}">刪除</button></small></div></div>`).join('')}</div>`;
     return {
       html, bind: el => {
+        const pk = $('#peek', el); if (pk) pk.onclick = () => { showDiff = true; renderMoney(); };
         const sb = $('#settleBtn', el);
         if (sb) sb.onclick = () => {
-          const v = prompt(`${debt.from} 還給 ${debt.to} 多少日圓？`, String(debt.amt));
+          const v = prompt(`${debt.from} 補給 ${debt.to} 多少日圓？`, String(debt.amt));
           const n = Math.round(Number(v)); if (!v || !n) return;
           store.add('expenses', Object.assign({ kind: 'settle', from: debt.from, to: debt.to, amount: n, ts: Date.now(), by: me() }, jstNow()));
-          toast('已記下還款');
+          showDiff = false; toast('已記下 ✓');
         };
-        el.querySelectorAll('[data-unsettle]').forEach(b => b.onclick = () => { if (confirm('刪除這筆還款紀錄？')) store.remove('expenses/' + b.dataset.unsettle); });
+        el.querySelectorAll('[data-unsettle]').forEach(b => b.onclick = () => { if (confirm('刪除這筆紀錄？')) store.remove('expenses/' + b.dataset.unsettle); });
       }
     };
   }
@@ -744,7 +746,7 @@
     }));
   }
   const payerOpts = () => [...people().map(p => [p, p]), ...(fundOn() ? [[FUND, '基金']] : [])];
-  const splitOpts = () => [['', '兩人平分'], ...people().map(p => [p, '只算' + p])];
+  const splitOpts = () => [['', '兩人平分'], ...people().map(p => [p, p])];
 
   function showImage(src) {
     const v = $('#viewer');
