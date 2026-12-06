@@ -401,9 +401,10 @@
     const x = (S().shopping || {})[id]; if (!x) return;
     if (x.bought) {
       const linked = x.expense && (S().expenses || {})[x.expense];
-      if (confirm(`把「${x.name}」改回還沒買？${linked ? '（記帳裡的那筆也會一起刪掉）' : ''}`)) {
-        if (linked) { store.remove('expenses/' + x.expense); if (linked.img) store.removeImg(x.expense).catch(() => { }); }
-        store.update('shopping/' + id, { bought: false, price: null, boughtBy: null, boughtAt: null, boughtWhere: null, expense: null });
+      const fromReceipt = !linked && x.receipt && (S().expenses || {})[x.receipt];
+      if (confirm(`把「${x.name}」改回還沒買？${linked ? '（記帳裡的那筆也會一起刪掉）' : fromReceipt ? '（收據那筆記帳會保留）' : ''}`)) {
+        if (linked) { store.remove('expenses/' + x.expense); removeExpImgs(x.expense, linked); }
+        store.update('shopping/' + id, { bought: false, price: null, boughtBy: null, boughtAt: null, boughtWhere: null, expense: null, receipt: null });
       }
       return;
     }
@@ -723,6 +724,11 @@
   }
   const splitOpts = () => [['', '兩人平分'], ...people().map(p => [p, p])];
 
+  // 收據照片：第 1 張存在 <花費編號>，第 2 張起存在 <花費編號>-2、-3…
+  const imgCount = e => e && e.img ? (Number(e.imgN) || 1) : 0;
+  const imgId = (eid, i) => i ? `${eid}-${i + 1}` : eid;
+  function removeExpImgs(eid, e) { for (let i = 0; i < imgCount(e); i++) store.removeImg(imgId(eid, i)).catch(() => { }); }
+
   function showImage(src) {
     const v = $('#viewer');
     v.innerHTML = `<img src="${esc(src)}" alt=""><div class="tip">點一下關閉</div>`;
@@ -734,10 +740,13 @@
     if (id && !old) return;
     const e = old || Object.assign({ cat: '飲食', pay: 'cash', payer: me() || people()[0], split: '' }, jstNow(), preset || {});
     const eid = id || store.newId();
-    let img = null, imgChanged = false, estTouched = !!(e.tf && e.tf.est);
+    const oldN = imgCount(e);
+    let imgs = [], imgsChanged = false, loadingImgs = oldN > 0, estTouched = !!(e.tf && e.tf.est);
+    let aiNote = null, aiKeep = null, readSeq = 0;
     const tf = e.tf || {};
     openSheet(head(id ? '這筆花費' : '記一筆', id && e.by ? `${e.by} 記的` : '') + `<form class="form" id="f">
       <div class="ai-status" id="aiSt" hidden></div>
+      <div class="rc-match" id="match" hidden></div>
       <div class="amount-in"><span>¥</span><input name="amount" type="number" inputmode="numeric" min="0" step="1" required value="${esc(e.amount || '')}" placeholder="0"></div>
       <div class="tw-line" id="tw"></div>
       <label>店名或買了什麼<input name="title" value="${esc(e.title || '')}" placeholder="例如：一蘭拉麵、伏見稻荷御守"></label>
@@ -748,11 +757,9 @@
         <label>日期<input name="date" type="date" value="${esc(e.date || '')}"></label>
         <label>時間<input name="time" type="time" value="${esc(e.time || '')}"></label>
       </div>
-      <div class="photo-pick"><div class="pv" id="pv">${e.img ? '⏳' : '🧾'}</div>
-        <div style="display:grid;gap:8px;flex:1">
-          <label class="btn soft small" style="display:flex">拍收據或選照片<input type="file" accept="image/*" id="file" hidden></label>
-          <button type="button" class="btn ghost small" id="rmImg" ${e.img ? '' : 'hidden'}>移除照片</button>
-        </div></div>
+      <div><div class="pick-label">收據照片 <span class="hint">收據太長可以分段拍，會一起辨識</span></div>
+        <div class="rc-strip" id="strip"></div>
+        <input type="file" accept="image/*" multiple id="file" hidden></div>
       <label id="twdRow">帳單上的實際台幣 <span class="hint">（帳單出來再填，填了就不用估算）</span><input name="twd" type="number" inputmode="decimal" min="0" value="${esc(e.twd || '')}"></label>
       <label class="switch-row"><span>這張要退稅<small>免稅商店結帳的收據</small></span><input type="checkbox" class="sw" name="tfOn" ${e.tf ? 'checked' : ''}></label>
       <div id="tfBox" class="tf-box" ${e.tf ? '' : 'hidden'}>
@@ -782,37 +789,83 @@
       };
       refresh();
       if (!id && !(opts && opts.snap)) setTimeout(() => f.amount.focus(), 50);
-      const pv = $('#pv', sh), rm = $('#rmImg', sh);
-      if (e.img) store.getImg(eid).then(src => { if (imgChanged) return; img = src; pv.innerHTML = src ? `<img src="${src}" alt="">` : '🧾'; }).catch(() => { pv.textContent = '🧾'; });
-      pv.onclick = () => { if (img) showImage(img); };
+      const strip = $('#strip', sh), fileIn = $('#file', sh);
+      const drawStrip = () => {
+        strip.innerHTML = (loadingImgs ? Array.from({ length: oldN }, () => '<div class="rc-th">⏳</div>').join('') :
+          imgs.map((src, i) => `<div class="rc-th"><img src="${src}" alt="" data-pic="${i}"><span class="rc-n">${i + 1}</span><button type="button" class="rc-x" data-rm="${i}" aria-label="移除第 ${i + 1} 張">✕</button></div>`).join(''))
+          + `<button type="button" class="rc-add" id="addPic">${imgs.length ? '＋<span>接著拍下一段</span>' : '🧾<span>拍收據或選照片</span>'}</button>`
+          + (imgs.length && !loadingImgs ? `<button type="button" class="rc-re" id="reRead">重新辨識</button>` : '');
+        strip.querySelectorAll('[data-pic]').forEach(im => im.onclick = () => showImage(imgs[+im.dataset.pic]));
+        strip.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => { imgs.splice(+b.dataset.rm, 1); imgsChanged = true; drawStrip(); });
+        $('#addPic', strip).onclick = () => fileIn.click();
+        const rr = $('#reRead', strip); if (rr) rr.onclick = () => readReceipt();
+      };
+      drawStrip();
+      if (oldN) Promise.all(Array.from({ length: oldN }, (_, i) => store.getImg(imgId(eid, i)).catch(() => null)))
+        .then(list => { if (imgsChanged) return; imgs = list.filter(Boolean); loadingImgs = false; drawStrip(); });
+
+      // 購物清單裡還沒買的東西，辨識時一起對照
+      const pendingShop = () => list(S().shopping).filter(x => !x.bought);
+      const drawMatches = (ms) => {
+        const box = $('#match', sh);
+        const shopping = S().shopping || {};
+        ms = (ms || []).filter(m => shopping[m.id] && !shopping[m.id].bought);
+        if (!ms.length) { box.hidden = true; box.innerHTML = ''; return; }
+        box.innerHTML = `<div class="rc-mt">🛍️ 購物清單裡的這些買到了嗎？<small>勾著的會在儲存時一起打勾「已買」</small></div>
+          ${ms.map(m => `<label class="rc-mi"><input type="checkbox" name="m" value="${esc(m.id)}" data-price="${Number(m.price) || ''}" checked><span>${esc(shopping[m.id].name)}</span><b>${m.price ? yen(m.price) : ''}</b></label>`).join('')}`;
+        box.hidden = false;
+      };
+
       const readReceipt = async () => {
-        if (!img) return;
+        if (!imgs.length) return;
         if (!aiKey()) { $('#tw', sh).textContent = '💡 到 ⚙ 設定貼上「拍照辨識金鑰」，拍收據就會自動填金額'; return; }
-        const st = $('#aiSt', sh); st.hidden = false; st.textContent = '⏳ 讀收據中，大約 5～15 秒…';
+        const seq = ++readSeq;
+        const st = $('#aiSt', sh); st.hidden = false;
+        st.textContent = imgs.length > 1 ? `⏳ ${imgs.length} 張一起讀，大約 10～25 秒…` : '⏳ 讀收據中，大約 5～15 秒…';
+        const shopList = pendingShop();
+        let prompt = RECEIPT_PROMPT, schema = RECEIPT_SCHEMA;
+        if (imgs.length > 1) prompt = `這 ${imgs.length} 張照片是「同一張」收據由上到下分段拍的，段落之間可能有重疊；重疊的品項只算一次，總額以最後的合計為準。\n` + prompt;
+        if (shopList.length) {
+          schema = JSON.parse(JSON.stringify(RECEIPT_SCHEMA));
+          schema.required.push('matches');
+          schema.properties.matches = { type: 'array', items: { type: 'object', additionalProperties: false, required: ['id', 'price'], properties: { id: { type: 'string', enum: shopList.map(x => x.id) }, price: { type: 'integer' } } } };
+          prompt += `\n- matches：下面是我們的購物清單（還沒買的）。收據上有買到清單裡的東西，就列出它的 id 和收據上的金額（同一樣買好幾個就加總，讀不到給 0）。品牌、品名對得上才算，不確定就不要列。\n${JSON.stringify(shopList.map(x => ({ id: x.id, 中文: x.name, 日文: x.jp || '', 備註: x.note || '' })))}`;
+        }
         try {
-          const r = await askClaude(img, RECEIPT_PROMPT, RECEIPT_SCHEMA);
-          if (!document.body.contains(f)) return;   // 面板已經關掉
+          const r = await askClaude(imgs, prompt, schema);
+          if (!document.body.contains(f) || seq !== readSeq) return;   // 面板關了，或已經有更新的辨識
           if (r.total) { f.amount.value = r.total; }
           if (r.store) f.title.value = r.store;
           if (/^\d{4}-\d{2}-\d{2}$/.test(r.date)) f.date.value = r.date;
           if (/^\d{1,2}:\d{2}$/.test(r.time)) f.time.value = r.time.padStart(5, '0');
           const catBtn = sh.querySelector(`.pick[data-for="cat"] [data-v="${r.category}"]`); if (catBtn) catBtn.click();
+          const payBtn = r.pay && sh.querySelector(`.pick[data-for="pay"] [data-v="${r.pay}"]`); if (payBtn) payBtn.click();
           const items = (r.items || []).filter(x => x.zh || x.ja);
           if (r.taxfree && !f.tfOn.checked) { f.tfOn.checked = true; f.tfOn.onchange(); }
-          if (r.taxfree && !f.keep.value) f.keep.value = items.map(x => x.zh || x.ja).join('\n');
-          if (items.length && !f.note.value) f.note.value = items.map(x => `${x.zh || x.ja}${x.zh && x.ja && x.zh !== x.ja ? '（' + x.ja + '）' : ''} ${x.price ? yen(x.price) : ''}`.trim()).join('\n');
+          // 自己改過的備註不蓋掉；上一次自動填的就換成新的
+          const keepTxt = items.map(x => x.zh || x.ja).join('\n');
+          if (r.taxfree && (!f.keep.value || f.keep.value === aiKeep)) { f.keep.value = keepTxt; aiKeep = keepTxt; }
+          const noteTxt = items.map(x => `${x.zh || x.ja}${x.zh && x.ja && x.zh !== x.ja ? '（' + x.ja + '）' : ''} ${x.price ? yen(x.price) : ''}`.trim()).join('\n');
+          if (items.length && (!f.note.value || f.note.value === aiNote)) { f.note.value = noteTxt; aiNote = noteTxt; }
+          drawMatches(r.matches);
           refresh();
-          st.textContent = r.total ? '✅ 已自動填好，請核對金額' : '⚠️ 讀不到總額，請手動輸入';
-        } catch (e) { st.textContent = '⚠️ ' + e.message; }
+          const nm = (r.matches || []).length;
+          st.textContent = (r.total ? '✅ 已自動填好，請核對金額' : '⚠️ 讀不到總額，請手動輸入') + (nm ? `；購物清單對到 ${nm} 件` : '');
+        } catch (e) { if (seq === readSeq) st.textContent = '⚠️ ' + e.message; }
       };
-      $('#file', sh).onchange = async ev => {
-        const file = ev.target.files[0]; if (!file) return;
-        try { img = await resizeImage(file, 1100, 0.62); imgChanged = true; pv.innerHTML = `<img src="${img}" alt="">`; rm.hidden = false; }
-        catch (err) { toast('這張照片讀不到，換一張試試'); return; }
-        if (!id || !f.amount.value) readReceipt();
+      fileIn.onchange = async ev => {
+        const files = [...ev.target.files]; ev.target.value = '';
+        if (!files.length) return;
+        let added = 0;
+        for (const file of files) {
+          try { imgs.push(await resizeImage(file, 1100, 0.62)); added++; }
+          catch (err) { toast('有一張照片讀不到，換一張試試'); }
+        }
+        if (!added) return;
+        imgsChanged = true; loadingImgs = false; drawStrip();
+        if (!id || !f.amount.value || imgs.length > 1) readReceipt();
       };
-      if (opts && opts.snap) $('#file', sh).click();
-      rm.onclick = () => { img = null; imgChanged = true; pv.textContent = '🧾'; rm.hidden = true; };
+      if (opts && opts.snap) fileIn.click();
       f.onsubmit = ev => {
         ev.preventDefault();
         const amount = Math.round(Number(f.amount.value));
@@ -823,20 +876,31 @@
           amount, title: f.title.value.trim() || null, cat: f.cat.value, pay: f.pay.value, payer: e.payer || me() || null, split: f.split.value || null,
           date: f.date.value || null, time: f.time.value || null, note: f.note.value.trim() || null,
           twd: isCard ? num(f.twd.value) : null,
-          img: (imgChanged ? !!img : !!e.img) || null,
+          img: (imgsChanged ? imgs.length > 0 : !!e.img) || null,
+          imgN: (imgsChanged ? imgs.length : imgCount(e)) > 1 ? (imgsChanged ? imgs.length : imgCount(e)) : null,
           tf: f.tfOn.checked ? { est: num(f.est.value) || 0, keep: f.keep.value.trim() || null, got: num(f.got.value) } : null,
           by: e.by || me() || null, ts: e.ts || Date.now(), shop: e.shop || null,
         };
+        // 購物清單對到的：一起打勾已買（記在這張收據底下，改回還沒買不會刪掉這筆）
+        const got = [...sh.querySelectorAll('#match input[name="m"]:checked')].map(c => ({ id: c.value, price: Number(c.dataset.price) || null }));
+        data.shopItems = [...new Set([...(e.shopItems || []), ...got.map(g => g.id)])];
+        if (!data.shopItems.length) data.shopItems = null;
         store.set('expenses/' + eid, data);
-        if (imgChanged) (img ? store.putImg(eid, img) : store.removeImg(eid)).catch(() => toast('收據照片上傳失敗，請檢查網路'));
-        closeSheet(); toast(id ? '已更新' : `已記下 ${yen(amount)}`);
+        got.forEach(g => store.update('shopping/' + g.id, { bought: true, price: g.price, boughtWhere: data.title, boughtBy: me() || null, boughtAt: Date.now(), receipt: eid, expense: null }));
+        if (imgsChanged) {
+          Promise.all([...imgs.map((src, i) => store.putImg(imgId(eid, i), src)),
+            ...Array.from({ length: Math.max(0, oldN - imgs.length) }, (_, k) => store.removeImg(imgId(eid, imgs.length + k)))])
+            .catch(() => toast('收據照片上傳失敗，請檢查網路'));
+        }
+        closeSheet(); toast((id ? '已更新' : `已記下 ${yen(amount)}`) + (got.length ? `，購物清單打勾 ${got.length} 件 ✓` : ''));
       };
       const del = $('#del', sh);
       if (del) del.onclick = () => {
         if (!confirm('刪除這筆花費？')) return;
         store.remove('expenses/' + id);
-        if (e.img) store.removeImg(id).catch(() => { });
+        removeExpImgs(id, e);
         if (e.shop && (S().shopping || {})[e.shop]) store.set(`shopping/${e.shop}/expense`, null);
+        (e.shopItems || []).forEach(sid => { const x = (S().shopping || {})[sid]; if (x && x.receipt === id) store.set(`shopping/${sid}/receipt`, null); });
         closeSheet();
       };
     });
@@ -896,15 +960,18 @@
     if (e && e.message === 'REFUSED') return '這張照片沒辦法辨識，請手動輸入';
     return '辨識失敗：' + String((e && e.message) || e).slice(0, 120);
   }
-  // 傳一張照片（可不帶）＋說明，拿回符合格式的資料
+  // 傳照片（一張、多張或不帶）＋說明，拿回符合格式的資料
   async function askClaude(img, prompt, schema) {
     if (!aiKey()) throw new Error('NOKEY');
     let mod = null;
     try {
       const { Anthropic, client } = await claudeClient(); mod = Anthropic;
-      const m = img && img.match(/^data:(.+?);base64,(.*)$/);
-      const content = [{ type: 'text', text: prompt }];
-      if (m) content.unshift({ type: 'image', source: { type: 'base64', media_type: m[1], data: m[2] } });
+      const content = [];
+      (Array.isArray(img) ? img : img ? [img] : []).forEach(src => {
+        const m = src.match(/^data:(.+?);base64,(.*)$/);
+        if (m) content.push({ type: 'image', source: { type: 'base64', media_type: m[1], data: m[2] } });
+      });
+      content.push({ type: 'text', text: prompt });
       const base = {
         model: AI_MODEL, max_tokens: 8000,
         output_config: { effort: 'low', format: { type: 'json_schema', schema } },
@@ -930,13 +997,14 @@
 
   const RECEIPT_SCHEMA = {
     type: 'object', additionalProperties: false,
-    required: ['store', 'date', 'time', 'total', 'category', 'taxfree', 'items'],
+    required: ['store', 'date', 'time', 'total', 'category', 'pay', 'taxfree', 'items'],
     properties: {
       store: { type: 'string' },
       date: { type: 'string' },
       time: { type: 'string' },
       total: { type: 'integer' },
       category: { type: 'string', enum: EXP_CATS },
+      pay: { type: 'string', enum: ['cash', 'card', 'ic', 'qr', ''] },
       taxfree: { type: 'boolean' },
       items: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['ja', 'zh', 'price'], properties: { ja: { type: 'string' }, zh: { type: 'string' }, price: { type: 'integer' } } } },
     },
@@ -947,6 +1015,7 @@
 - time：時間，格式 HH:MM（讀不到就給空字串）
 - total：實際付款的含稅總額（日圓整數）。看「合計」「お会計」「税込合計」「ご請求額」；不要用「お預り」「お釣り」「小計」。
 - category：從清單選最合適的一個；餐廳、咖啡、お通し、便利商店吃的都算「飲食」；收據上有「免税」「Tax-free」就選「免稅購物」。
+- pay：付款方式。現金／お預り＋お釣り→cash；クレジット、カード、VISA 等→card；交通系、ICOCA、Suica、電子マネー→ic；PayPay 等掃碼→qr；看不出來給空字串
 - taxfree：收據是否為免稅（有「免税」「Tax-free」「輸出物品販売」等字樣）
 - items：品項，每項給日文原名 ja、繁體中文翻譯 zh、金額 price（日圓整數，讀不到給 0）。最多 30 項，折扣列不用列。
 中文一律用台灣慣用的繁體中文。`;
