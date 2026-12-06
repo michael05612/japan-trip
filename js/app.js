@@ -107,7 +107,6 @@
     $('#meBtn').textContent = who || '選身分';
     $('#meBtn').hidden = store.mode === 'nokey';
     $('#sosBtn').hidden = store.mode === 'nokey';
-    $('#sayBtn').hidden = store.mode === 'nokey';
   }
 
   // ════════ 行程 ════════
@@ -1724,7 +1723,7 @@
   // ── 分頁切換 ──
   function setView(v) {
     view = v;
-    document.querySelectorAll('.tab').forEach(t => t.setAttribute('aria-current', t.dataset.view === v ? 'page' : 'false'));
+    document.querySelectorAll('.tab[data-view]').forEach(t => t.setAttribute('aria-current', t.dataset.view === v ? 'page' : 'false'));
     document.querySelectorAll('.view').forEach(s => { s.hidden = s.id !== 'view-' + v; });
     renderFab(); renderView(); window.scrollTo(0, 0);
     const fab = $('#fab'); if (fab) fab.classList.remove('away');
@@ -1747,7 +1746,7 @@
     renderView();
   }
 
-  document.querySelectorAll('.tab').forEach(t => t.onclick = () => setView(t.dataset.view));
+  document.querySelectorAll('.tab[data-view]').forEach(t => t.onclick = () => setView(t.dataset.view));
   $('#settingsBtn').onclick = openSettings;
   $('#sosBtn').onclick = openSos;
   $('#sayBtn').onclick = openSay;

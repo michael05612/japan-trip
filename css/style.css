@@ -596,3 +596,11 @@ main { padding-bottom: calc(var(--bottom) + 150px); }
 .top-actions .me-btn { padding: 0 9px; }
 .top-sub { font-size: 12px; }
 .wallet .btn, .stay-a .btn { white-space: nowrap; flex: none; }
+
+/* ── 底部中間的「說日文」 ── */
+.tab-say { color: var(--indigo); font-weight: 700; }
+.tab-say .say-ico { width: 46px; height: 46px; margin-top: -20px; border-radius: 50%; background: var(--indigo); color: #fff; display: grid; place-items: center; box-shadow: 0 4px 12px rgba(47, 74, 109, .35); border: 3px solid #fffdf9; }
+.tab-say .say-ico svg { width: 26px; height: 26px; }
+.tab-say:active .say-ico { transform: scale(.94); }
+.tab-say .say-ico { width: 50px; height: 50px; margin-top: -22px; font: 700 24px/1 "Hiragino Sans", "Hiragino Kaku Gothic ProN", sans-serif; }
+.tab-say > span:last-child { font-size: 12px; }
