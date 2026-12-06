@@ -13,6 +13,8 @@
   let mode = 'starting';   // starting | nokey | local | cloud | error
   let online = false;
   let key = null, db = null, tripRef = null;
+  const imgMem = new Map();
+  let markReady; const ready = new Promise(r => { markReady = r; });
 
   const emit = () => listeners.forEach(fn => fn(state));
   const clean = o => JSON.parse(JSON.stringify(o === undefined ? null : o));
@@ -77,6 +79,7 @@
       let user = await new Promise(res => { const off = firebase.auth().onAuthStateChanged(u => { off(); res(u); }); });
       if (!user) user = (await firebase.auth().signInAnonymously()).user;
       tripRef = db.ref('trips/' + key);
+      markReady();
       tripRef.on('value', snap => {
         state = snap.val() || {};
         saveCache(); emit();
@@ -128,6 +131,22 @@
     add(coll, obj) { const id = Date.now().toString(36) + rid(4); return write(coll + '/' + id, obj).then(() => id); },
     remove(path) { return write(path, null); },
     newId: () => Date.now().toString(36) + rid(4),
+    // 收據照片另外存（不放在主資料裡，避免每次同步都下載全部照片、手機離線備份爆掉）
+    putImg(id, dataUrl) {
+      imgMem.set(id, dataUrl);
+      if (mode === 'local') { try { localStorage.setItem('trip-img-' + id, dataUrl); } catch (e) { } return Promise.resolve(); }
+      return ready.then(() => db.ref('trips/' + key + '-img/' + id).set(dataUrl));
+    },
+    getImg(id) {
+      if (imgMem.has(id)) return Promise.resolve(imgMem.get(id));
+      if (mode === 'local') return Promise.resolve(localStorage.getItem('trip-img-' + id));
+      return ready.then(() => db.ref('trips/' + key + '-img/' + id).once('value')).then(s => { const v = s.val(); if (v) imgMem.set(id, v); return v; });
+    },
+    removeImg(id) {
+      imgMem.delete(id);
+      if (mode === 'local') { localStorage.removeItem('trip-img-' + id); return Promise.resolve(); }
+      return ready.then(() => db.ref('trips/' + key + '-img/' + id).remove());
+    },
     joinLink() { return location.origin + location.pathname + '#k=' + key; },
     setKey(k) { localStorage.setItem(KEY_STORE, k.toLowerCase()); location.hash = 'k=' + k.toLowerCase(); location.reload(); },
     // 只在電腦預覽時用：把 seed.local.json 整份寫進雲端（新的行程代碼）

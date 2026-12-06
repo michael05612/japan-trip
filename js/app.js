@@ -1,4 +1,4 @@
-// 京阪行：行程、票券夾、購物清單
+// 京阪行：行程、票券夾、記帳、購物清單
 (function () {
   const $ = (s, el = document) => el.querySelector(s);
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -370,20 +370,48 @@
   function toggleBought(id) {
     const x = (S().shopping || {})[id]; if (!x) return;
     if (x.bought) {
-      if (confirm(`把「${x.name}」改回還沒買？`)) store.update('shopping/' + id, { bought: false, price: null, boughtBy: null, boughtAt: null, boughtWhere: null });
+      const linked = x.expense && (S().expenses || {})[x.expense];
+      if (confirm(`把「${x.name}」改回還沒買？${linked ? '（記帳裡的那筆也會一起刪掉）' : ''}`)) {
+        if (linked) { store.remove('expenses/' + x.expense); if (linked.img) store.removeImg(x.expense).catch(() => { }); }
+        store.update('shopping/' + id, { bought: false, price: null, boughtBy: null, boughtAt: null, boughtWhere: null, expense: null });
+      }
       return;
     }
+    const likers = Object.keys(x.likes || {}).filter(k => x.likes[k]);
+    const defSplit = likers.length === 1 ? likers[0] : '';
     openSheet(head('買到了！', x.name) + `<form class="form" id="f">
       <label>花了多少日圓 <span class="hint">（可不填）</span><input name="price" type="number" inputmode="numeric" min="0" placeholder="例如：1990"></label>
       <div class="hint" id="tw" style="margin-top:-6px"></div>
       <label>在哪裡買的 <span class="hint">（可不填）</span><input name="where" value="${esc(x.where || '')}"></label>
+      <label class="switch-row"><span>同時記進記帳<small>有填金額才會記</small></span><input type="checkbox" class="sw" name="rec" checked></label>
+      <div id="recBox" style="display:grid;gap:12px">
+        <div><div class="pick-label">付款方式</div>${pick('pay', Object.entries(PAY), 'card')}</div>
+        <div class="two">
+          <div><div class="pick-label">誰付的</div>${pick('payer', payerOpts(), me() || people()[0])}</div>
+          <div><div class="pick-label">算誰的</div>${pick('split', splitOpts(), defSplit)}</div>
+        </div>
+        <label class="switch-row"><span>這筆要退稅<small>在免稅商店結帳的才勾</small></span><input type="checkbox" class="sw" name="tfOn"></label>
+      </div>
       <button class="btn red block">標記已買</button></form>`, sh => {
       const f = $('#f', sh);
+      bindPicks(sh);
       f.price.oninput = () => { $('#tw', sh).textContent = f.price.value ? twd(+f.price.value) : ''; };
+      f.rec.onchange = () => { $('#recBox', sh).hidden = !f.rec.checked; };
       f.onsubmit = e => {
         e.preventDefault();
-        store.update('shopping/' + id, { bought: true, price: f.price.value ? Number(f.price.value) : null, boughtWhere: f.where.value.trim() || null, boughtBy: me(), boughtAt: Date.now() });
-        closeSheet(); toast('已打勾 ✓');
+        const price = f.price.value ? Math.round(Number(f.price.value)) : null;
+        const where = f.where.value.trim() || null;
+        let expense = null;
+        if (f.rec.checked && price) {
+          expense = store.newId();
+          store.set('expenses/' + expense, Object.assign({
+            amount: price, title: x.name + (where ? '（' + where + '）' : ''), cat: f.tfOn.checked ? '免稅購物' : '購物',
+            pay: f.pay.value, payer: f.payer.value, split: f.split.value || null, shop: id, by: me() || null, ts: Date.now(),
+            tf: f.tfOn.checked ? { est: Math.floor(price * 10 / 110), keep: x.name } : null,
+          }, jstNow()));
+        }
+        store.update('shopping/' + id, { bought: true, price, boughtWhere: where, boughtBy: me(), boughtAt: Date.now(), expense });
+        closeSheet(); toast(expense ? '已打勾，也記進記帳了 ✓' : '已打勾 ✓');
       };
     });
   }
@@ -484,6 +512,368 @@
     });
   }
 
+  // ════════ 記帳 ════════
+  const EXP_CATS = ['飲食', '住宿', '交通', '門票', '購物', '免稅購物', '扭蛋與小物', '其他'];
+  const EXP_ICON = { 飲食: '🍜', 住宿: '🏨', 交通: '🚃', 門票: '🎟️', 購物: '🛍️', 免稅購物: '🧾', 扭蛋與小物: '🎰', 其他: '📦' };
+  const PAY = { cash: '現金', card: '信用卡', ic: '交通卡', qr: '掃碼支付' };
+  const FUND = '共同基金';
+  const EXIT_CHECK = [
+    '免稅品和收據放在好拿的地方，不能拆、不能用、不能送人',
+    '託運行李前，先到海關的免稅機台掃護照（或 Visit Japan Web 的條碼）',
+    '看到綠燈才去託運行李；紅燈就帶著商品到海關櫃台',
+    '退稅入帳後，回來這裡填「實際退到多少」',
+  ];
+  let moneyTab = 'list', moneyDay = 'all', moneyCur = 'jpy';
+
+  const M = () => S().money || {};
+  const ntd = n => 'NT$' + Math.round(n).toLocaleString('zh-TW');
+  const fundOn = () => !!(M().fund && M().fund.on);
+  function jstNow() {
+    const d = new Date(Date.now() + 9 * 3600000);
+    return { date: `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`, time: `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}` };
+  }
+  const cashRate = () => Number(M().cashRate) || rate;
+  const cardRate = () => Number(M().cardRate) || rate;
+  const cardFee = () => M().cardFee == null || M().cardFee === '' ? 1.5 : Number(M().cardFee);
+  // 一筆花費換成台幣：刷卡、掃碼用匯率＋手續費估算（填了帳單金額就用實際的），現金、交通卡用換匯匯率
+  function twdOf(e) {
+    if (e.twd) return { v: Number(e.twd), est: false };
+    const amt = Number(e.amount) || 0;
+    if (e.pay === 'card' || e.pay === 'qr') { const r = cardRate(); return r ? { v: amt * r * (1 + cardFee() / 100), est: true } : null; }
+    const r = cashRate(); return r ? { v: amt * r, est: !M().cashRate } : null;
+  }
+  const twdText = e => { const t = twdOf(e); return t ? (t.est ? '約 ' : '') + ntd(t.v) : ''; };
+  const allExp = () => list(S().expenses).filter(e => e.kind !== 'settle');
+  const byTime = (a, b) => ((b.date || '') + (b.time || '')).localeCompare((a.date || '') + (a.time || '')) || (b.ts || 0) - (a.ts || 0);
+  const dayLabel = d => `${md(d)}（${wk(d)}）`;
+
+  // 每個人「付了多少」減「該負擔多少」；正數代表別人欠他
+  function balances() {
+    const ps = people(), bal = {}, paid = {}, own = {};
+    ps.forEach(p => { bal[p] = 0; paid[p] = 0; own[p] = 0; });
+    const f = M().fund || {}; const fin = ps.map(p => Number(f[p]) || 0); const ftotal = fin.reduce((a, b) => a + b, 0);
+    let fundUsed = 0;
+    list(S().expenses).forEach(e => {
+      const amt = Number(e.amount) || 0;
+      if (e.kind === 'settle') { if (e.from in bal) bal[e.from] += amt; if (e.to in bal) bal[e.to] -= amt; return; }
+      if (e.payer === FUND) { fundUsed += amt; ps.forEach((p, i) => { const s = ftotal ? amt * fin[i] / ftotal : amt / ps.length; bal[p] += s; }); }
+      else if (e.payer in bal) { bal[e.payer] += amt; paid[e.payer] += amt; }
+      if (e.split && e.split in bal) { bal[e.split] -= amt; own[e.split] += amt; }
+      else ps.forEach(p => { bal[p] -= amt / ps.length; own[p] += amt / ps.length; });
+    });
+    return { bal, paid, own, ftotal, fundUsed };
+  }
+
+  function renderMoney() {
+    const el = $('#view-money');
+    const seg = `<div class="seg">${[['list', '花費'], ['settle', '分帳'], ['tax', '退稅']].map(([k, n]) => `<button data-mt="${k}" aria-pressed="${moneyTab === k}">${n}</button>`).join('')}</div>`;
+    const body = moneyTab === 'list' ? moneyList() : moneyTab === 'settle' ? moneySettle() : moneyTax();
+    el.innerHTML = seg + body.html;
+    el.querySelectorAll('[data-mt]').forEach(b => b.onclick = () => { moneyTab = b.dataset.mt; renderMoney(); });
+    el.querySelectorAll('[data-exp]').forEach(b => b.onclick = () => editExpense(b.dataset.exp));
+    el.querySelectorAll('[data-mset]').forEach(b => b.onclick = editMoneySettings);
+    if (body.bind) body.bind(el);
+  }
+
+  function moneyList() {
+    const exps = allExp().sort(byTime);
+    const dates = [...new Set(exps.map(e => e.date).filter(Boolean))].sort();
+    if (moneyDay !== 'all' && !dates.includes(moneyDay)) moneyDay = 'all';
+    const shown = moneyDay === 'all' ? exps : exps.filter(e => e.date === moneyDay);
+    if (!exps.length) return { html: `<div class="empty card" style="margin-top:12px">還沒有記帳<br><br>按右下角 ＋ 記第一筆<br><small>沒收據的（寺廟、攤販、食券機、置物櫃）也可以直接記</small></div>
+      <button class="btn ghost block" data-mset style="margin-top:12px">設定換匯匯率、刷卡手續費、共同基金</button>` };
+
+    const sumJ = shown.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+    const tws = shown.map(twdOf); const sumT = tws.every(Boolean) ? tws.reduce((s, t) => s + t.v, 0) : null;
+    const anyEst = tws.some(t => t && t.est);
+    const val = e => moneyCur === 'jpy' ? (Number(e.amount) || 0) : ((twdOf(e) || { v: 0 }).v);
+    const fmt = n => moneyCur === 'jpy' ? yen(Math.round(n)) : ntd(n);
+    const cats = EXP_CATS.map(c => ({ c, v: shown.filter(e => (e.cat || '其他') === c).reduce((s, e) => s + val(e), 0) })).filter(x => x.v > 0).sort((a, b) => b.v - a.v);
+    const max = Math.max(1, ...cats.map(x => x.v));
+    const t = jstNow().date;
+    const todaySum = exps.filter(e => e.date === t).reduce((s, e) => s + (Number(e.amount) || 0), 0);
+
+    let html = `<div class="chips" style="margin-top:12px"><button class="chip" data-md="all" aria-pressed="${moneyDay === 'all'}">全部</button>${dates.map(d => `<button class="chip" data-md="${d}" aria-pressed="${moneyDay === d}">${dayLabel(d)}</button>`).join('')}</div>
+      <div class="hero money-hero">
+        <div class="label">${moneyDay === 'all' ? '這趟總共花了' : dayLabel(moneyDay) + ' 花了'}</div>
+        <div class="big">${yen(sumJ)}</div>
+        <div class="small">${sumT != null ? (anyEst ? '約 ' : '') + ntd(sumT) : '台幣要等匯率載入'}・${shown.length} 筆${moneyDay === 'all' && todaySum ? `・今天 ${yen(todaySum)}` : ''}</div>
+      </div>
+      <div class="section-title"><h2>花在哪裡</h2><div class="mini-seg">${[['jpy', '日幣'], ['twd', '台幣']].map(([k, n]) => `<button data-cur="${k}" aria-pressed="${moneyCur === k}">${n}</button>`).join('')}</div></div>
+      <div class="card bars">${cats.map(x => `<div class="bar-row">
+        <div class="bl">${EXP_ICON[x.c] || ''} ${esc(x.c)}</div>
+        <div class="bt"><div class="bf" style="width:${Math.max(2, x.v / max * 100).toFixed(1)}%"></div></div>
+        <div class="bv">${fmt(x.v)}</div></div>`).join('')}</div>
+      <div class="section-title"><h2>明細</h2><button class="aside link-btn" data-mset>匯率設定</button></div>`;
+
+    const byDate = {};
+    shown.forEach(e => { (byDate[e.date || ''] = byDate[e.date || ''] || []).push(e); });
+    html += Object.keys(byDate).sort().reverse().map(d => {
+      const items = byDate[d];
+      const dj = items.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+      return `<div class="exp-day"><span>${d ? dayLabel(d) : '沒有日期'}</span><span>${yen(dj)}</span></div>
+        <div class="card exp-list">${items.map(expRow).join('')}</div>`;
+    }).join('');
+
+    return {
+      html, bind: el => {
+        el.querySelectorAll('[data-md]').forEach(b => b.onclick = () => { moneyDay = b.dataset.md; renderMoney(); });
+        el.querySelectorAll('[data-cur]').forEach(b => b.onclick = () => { moneyCur = b.dataset.cur; renderMoney(); });
+      }
+    };
+  }
+
+  function expRow(e) {
+    const who = e.payer === FUND ? '基金付' : `${esc(e.payer || '')}付`;
+    const whose = e.split ? `・算${esc(e.split)}的` : '';
+    return `<button class="exp" data-exp="${esc(e.id)}">
+      <div class="ico">${EXP_ICON[e.cat] || '📦'}</div>
+      <div class="grow">
+        <div class="t1">${esc(e.title || e.cat || '花費')}${e.img ? ' <span class="mini-tag">收據</span>' : ''}${e.tf ? ' <span class="mini-tag red">退稅</span>' : ''}</div>
+        <div class="t2">${esc(e.time || '')} ${PAY[e.pay] || ''}・${who}${whose}</div>
+      </div>
+      <div class="amt"><div>${yen(Number(e.amount) || 0)}</div><small>${twdText(e)}</small></div>
+    </button>`;
+  }
+
+  function moneySettle() {
+    const ps = people(); const { bal, paid, own, ftotal, fundUsed } = balances();
+    const [a, b] = ps;
+    let html;
+    let debt = null;
+    if (bal[a] > 0.5) debt = { from: b, to: a, amt: Math.round(bal[a]) };
+    else if (bal[b] > 0.5) debt = { from: a, to: b, amt: Math.round(bal[b]) };
+    const cr = cashRate();
+    html = `<div class="hero settle-hero">${debt ? `
+        <div class="label">目前要結清</div>
+        <div class="big">${esc(debt.from)} → ${esc(debt.to)}</div>
+        <div class="amount">${yen(debt.amt)}</div>
+        <div class="small">${cr ? '約 ' + ntd(debt.amt * cr) + '（用現金匯率換算）' : ''}</div>` : `
+        <div class="label">目前</div><div class="big">兩不相欠 🎉</div>`}
+      </div>
+      ${debt ? `<button class="btn red block" id="settleBtn" style="margin-top:10px">已經還了，記一筆還款</button>` : ''}
+      <div class="section-title"><h2>各自的狀況</h2><span class="aside">日幣</span></div>
+      <div class="card settle-table">
+        <div class="st-row st-head"><span></span>${ps.map(p => `<span>${esc(p)}</span>`).join('')}</div>
+        <div class="st-row"><span>自己付的</span>${ps.map(p => `<span>${yen(Math.round(paid[p]))}</span>`).join('')}</div>
+        <div class="st-row"><span>自己該負擔</span>${ps.map(p => `<span>${yen(Math.round(own[p]))}</span>`).join('')}</div>
+      </div>
+      <div class="hint-text">「算誰的」選「兩人平分」的花費各負擔一半；只算某人的就全部算他的。</div>`;
+    if (fundOn()) {
+      const f = M().fund || {};
+      html += `<div class="section-title"><h2>共同基金</h2><button class="aside link-btn" data-mset>設定</button></div>
+        <div class="card settle-table">
+          ${ps.map(p => `<div class="st-row two"><span>${esc(p)} 放了</span><span>${yen(Number(f[p]) || 0)}</span></div>`).join('')}
+          <div class="st-row two"><span>已經花掉</span><span>${yen(Math.round(fundUsed))}</span></div>
+          <div class="st-row two strong"><span>基金還剩</span><span>${yen(Math.round(ftotal - fundUsed))}</span></div>
+        </div>`;
+    } else {
+      html += `<button class="btn ghost block" data-mset style="margin-top:16px">開啟共同基金（兩人各放一筆錢，花費自動扣）</button>`;
+    }
+    const settles = list(S().expenses).filter(e => e.kind === 'settle').sort((x, y) => (y.ts || 0) - (x.ts || 0));
+    if (settles.length) html += `<div class="section-title"><h2>還款紀錄</h2></div><div class="card exp-list">${settles.map(s => `
+      <div class="exp"><div class="ico">💸</div><div class="grow"><div class="t1">${esc(s.from)} 還給 ${esc(s.to)}</div><div class="t2">${s.date ? dayLabel(s.date) : ''} ${esc(s.time || '')}</div></div>
+      <div class="amt"><div>${yen(s.amount)}</div><small><button class="link-btn" data-unsettle="${esc(s.id)}">刪除</button></small></div></div>`).join('')}</div>`;
+    return {
+      html, bind: el => {
+        const sb = $('#settleBtn', el);
+        if (sb) sb.onclick = () => {
+          const v = prompt(`${debt.from} 還給 ${debt.to} 多少日圓？`, String(debt.amt));
+          const n = Math.round(Number(v)); if (!v || !n) return;
+          store.add('expenses', Object.assign({ kind: 'settle', from: debt.from, to: debt.to, amount: n, ts: Date.now(), by: me() }, jstNow()));
+          toast('已記下還款');
+        };
+        el.querySelectorAll('[data-unsettle]').forEach(b => b.onclick = () => { if (confirm('刪除這筆還款紀錄？')) store.remove('expenses/' + b.dataset.unsettle); });
+      }
+    };
+  }
+
+  function moneyTax() {
+    const tf = allExp().filter(e => e.tf).sort(byTime);
+    const est = tf.reduce((s, e) => s + (Number(e.tf.est) || 0), 0);
+    const got = tf.filter(e => e.tf.got).reduce((s, e) => s + Number(e.tf.got), 0);
+    const pending = tf.filter(e => !e.tf.got);
+    const check = M().exitCheck || {};
+    // 同店同日加起來未稅不到 5,000 日圓（含稅約 5,500）就不能免稅
+    const groups = {};
+    tf.forEach(e => { const k = (e.date || '') + '｜' + (e.title || '（沒寫店名）'); groups[k] = (groups[k] || 0) + (Number(e.amount) || 0); });
+    const low = Object.entries(groups).filter(([, v]) => v < 5500);
+
+    let html = `<div class="shop-summary" style="margin-top:12px">
+        <div class="card stat"><div class="n">${pending.length}</div><div class="l">待退稅</div></div>
+        <div class="card stat"><div class="n" style="font-size:20px;line-height:1.5">${est ? yen(est) : '—'}</div><div class="l">預估退稅</div></div>
+        <div class="card stat"><div class="n" style="font-size:20px;line-height:1.5">${got ? yen(got) : '—'}</div><div class="l">已經退到</div></div>
+      </div>
+      <ul class="notes">
+        <li>新制：結帳先付含稅價，出境時再退。退稅公司會扣手續費，機場領現金大約再少一成。</li>
+        <li>同一家店、同一天，未稅要滿 5,000 日圓才能免稅（含稅大約 5,500）。</li>
+        <li>旅途中想先吃先用的東西，要和免稅品分開結帳。同一張收據有一件不在，整張都不退。</li>
+      </ul>
+      ${low.map(([k, v]) => `<div class="warn">⚠️ ${esc(k.split('｜')[1])}（${md(k.split('｜')[0] || jstNow().date)}）只有 ${yen(v)}，可能不到免稅門檻</div>`).join('')}
+      <div class="section-title"><h2>要退稅的收據</h2><span class="aside">${tf.length} 張</span></div>`;
+    html += tf.length ? tf.map(e => {
+      const keep = String(e.tf.keep || '').split('\n').map(s => s.trim()).filter(Boolean);
+      return `<button class="card tf-card" data-exp="${esc(e.id)}">
+        <div class="tf-top"><div class="grow"><div class="t1">${esc(e.title || '免稅購物')}</div><div class="t2">${e.date ? dayLabel(e.date) : ''} ${esc(e.time || '')}・付了 ${yen(e.amount)}</div></div>
+          <span class="tag ${e.tf.got ? 'green' : 'red'}">${e.tf.got ? '已退 ' + yen(e.tf.got) : '預估退 ' + yen(e.tf.est || 0)}</span></div>
+        ${keep.length ? `<div class="keep"><span>不能拆、不能用：</span>${keep.map(k => `<em>${esc(k)}</em>`).join('')}</div>` : '<div class="keep muted">還沒寫收據上有哪些東西（點進去補）</div>'}
+      </button>`;
+    }).join('') : '<div class="empty card">記帳時打開「這張要退稅」，就會出現在這裡</div>';
+    html += `<div class="section-title"><h2>出境那天的檢查清單</h2></div>
+      <div class="card todo-list">${EXIT_CHECK.map((t, i) => `<div class="todo ${check[i] ? 'done' : ''}">
+        <button class="check ${check[i] ? 'done' : ''}" data-xc="${i}" aria-label="完成">${check[i] ? ICON.check : ''}</button><div class="txt">${esc(t)}</div></div>`).join('')}</div>`;
+    return {
+      html, bind: el => {
+        el.querySelectorAll('[data-xc]').forEach(b => b.onclick = () => store.set('money/exitCheck/' + b.dataset.xc, check[b.dataset.xc] ? null : true));
+      }
+    };
+  }
+
+  // 選項按鈕組（取代下拉選單，一點就選）
+  const pick = (name, opts, cur) => `<input type="hidden" name="${name}" value="${esc(cur == null ? '' : cur)}"><div class="pick" data-for="${name}">${opts.map(([v, n]) => `<button type="button" class="chip" data-v="${esc(v)}" aria-pressed="${String(v) === String(cur == null ? '' : cur)}">${n}</button>`).join('')}</div>`;
+  function bindPicks(sh, onChange) {
+    sh.querySelectorAll('.pick').forEach(g => g.querySelectorAll('[data-v]').forEach(b => b.onclick = () => {
+      const f = b.closest('form'); f[g.dataset.for].value = b.dataset.v;
+      g.querySelectorAll('[data-v]').forEach(x => x.setAttribute('aria-pressed', x === b));
+      if (onChange) onChange(g.dataset.for);
+    }));
+  }
+  const payerOpts = () => [...people().map(p => [p, p]), ...(fundOn() ? [[FUND, '基金']] : [])];
+  const splitOpts = () => [['', '兩人平分'], ...people().map(p => [p, '只算' + p])];
+
+  function showImage(src) {
+    const v = $('#viewer');
+    v.innerHTML = `<img src="${esc(src)}" alt=""><div class="tip">點一下關閉</div>`;
+    v.hidden = false; v.onclick = () => { v.hidden = true; v.innerHTML = ''; };
+  }
+
+  function editExpense(id, preset) {
+    const old = id ? (S().expenses || {})[id] : null;
+    if (id && !old) return;
+    const e = old || Object.assign({ cat: '飲食', pay: 'cash', payer: me() || people()[0], split: '' }, jstNow(), preset || {});
+    const eid = id || store.newId();
+    let img = null, imgChanged = false, estTouched = !!(e.tf && e.tf.est);
+    const tf = e.tf || {};
+    openSheet(head(id ? '這筆花費' : '記一筆', id && e.by ? `${e.by} 記的` : '') + `<form class="form" id="f">
+      <div class="amount-in"><span>¥</span><input name="amount" type="number" inputmode="numeric" min="0" step="1" required value="${esc(e.amount || '')}" placeholder="0"></div>
+      <div class="tw-line" id="tw"></div>
+      <label>店名或買了什麼<input name="title" value="${esc(e.title || '')}" placeholder="例如：一蘭拉麵、伏見稻荷御守"></label>
+      <div><div class="pick-label">分類</div>${pick('cat', EXP_CATS.map(c => [c, `${EXP_ICON[c]} ${c}`]), e.cat)}</div>
+      <div><div class="pick-label">付款方式</div>${pick('pay', Object.entries(PAY), e.pay)}</div>
+      <div class="two">
+        <div><div class="pick-label">誰付的</div>${pick('payer', payerOpts(), e.payer)}</div>
+        <div><div class="pick-label">算誰的</div>${pick('split', splitOpts(), e.split || '')}</div>
+      </div>
+      <div class="two">
+        <label>日期<input name="date" type="date" value="${esc(e.date || '')}"></label>
+        <label>時間<input name="time" type="time" value="${esc(e.time || '')}"></label>
+      </div>
+      <div class="photo-pick"><div class="pv" id="pv">${e.img ? '⏳' : '🧾'}</div>
+        <div style="display:grid;gap:8px;flex:1">
+          <label class="btn soft small" style="display:flex">拍收據或選照片<input type="file" accept="image/*" id="file" hidden></label>
+          <button type="button" class="btn ghost small" id="rmImg" ${e.img ? '' : 'hidden'}>移除照片</button>
+        </div></div>
+      <label id="twdRow">帳單上的實際台幣 <span class="hint">（帳單出來再填，填了就不用估算）</span><input name="twd" type="number" inputmode="decimal" min="0" value="${esc(e.twd || '')}"></label>
+      <label class="switch-row"><span>這張要退稅<small>免稅商店結帳的收據</small></span><input type="checkbox" class="sw" name="tfOn" ${e.tf ? 'checked' : ''}></label>
+      <div id="tfBox" class="tf-box" ${e.tf ? '' : 'hidden'}>
+        <label>預估退稅（日圓） <span class="hint">預設是含稅價的 10/110，食品等 8% 的要自己改</span><input name="est" type="number" inputmode="numeric" min="0" value="${esc(tf.est || '')}"></label>
+        <label>收據上的東西 <span class="hint">一行一件；出境前都不能拆、不能用、不能送人</span><textarea name="keep" rows="3" placeholder="例如：欣表飛鳴S 540錠&#10;資生堂防曬">${esc(tf.keep || '')}</textarea></label>
+        <label>實際退到多少（日圓） <span class="hint">入帳後再填</span><input name="got" type="number" inputmode="numeric" min="0" value="${esc(tf.got || '')}"></label>
+      </div>
+      <label>備註<textarea name="note" rows="2">${esc(e.note || '')}</textarea></label>
+      <div class="btn-row">${id ? '<button type="button" class="btn danger" id="del">刪除</button>' : ''}<button class="btn red">儲存</button></div>
+    </form>`, sh => {
+      const f = $('#f', sh);
+      const refresh = () => {
+        const isCard = f.pay.value === 'card' || f.pay.value === 'qr';
+        $('#twdRow', sh).hidden = !isCard;
+        const amt = Number(f.amount.value) || 0;
+        const t = twdOf({ amount: amt, pay: f.pay.value, twd: isCard ? f.twd.value : null });
+        $('#tw', sh).textContent = !amt || !t ? '' : t.est ? `約 ${ntd(t.v)}${isCard ? `（含 ${cardFee()}% 海外手續費）` : '（用每日匯率，可在匯率設定改成換匯匯率）'}` : ntd(t.v);
+        if (f.tfOn.checked && !estTouched) f.est.value = amt ? Math.floor(amt * 10 / 110) : '';
+      };
+      bindPicks(sh, refresh);
+      f.amount.oninput = refresh; f.twd.oninput = refresh;
+      f.est.oninput = () => { estTouched = true; };
+      f.tfOn.onchange = () => {
+        $('#tfBox', sh).hidden = !f.tfOn.checked;
+        if (f.tfOn.checked && f.cat.value === '購物') sh.querySelector('.pick[data-for="cat"] [data-v="免稅購物"]').click();
+        refresh();
+      };
+      refresh();
+      if (!id) setTimeout(() => f.amount.focus(), 50);
+      const pv = $('#pv', sh), rm = $('#rmImg', sh);
+      if (e.img) store.getImg(eid).then(src => { if (imgChanged) return; img = src; pv.innerHTML = src ? `<img src="${src}" alt="">` : '🧾'; }).catch(() => { pv.textContent = '🧾'; });
+      pv.onclick = () => { if (img) showImage(img); };
+      $('#file', sh).onchange = async ev => {
+        const file = ev.target.files[0]; if (!file) return;
+        try { img = await resizeImage(file, 1100, 0.62); imgChanged = true; pv.innerHTML = `<img src="${img}" alt="">`; rm.hidden = false; }
+        catch (err) { toast('這張照片讀不到，換一張試試'); }
+      };
+      rm.onclick = () => { img = null; imgChanged = true; pv.textContent = '🧾'; rm.hidden = true; };
+      f.onsubmit = ev => {
+        ev.preventDefault();
+        const amount = Math.round(Number(f.amount.value));
+        if (!amount) { toast('請填金額'); return; }
+        const isCard = f.pay.value === 'card' || f.pay.value === 'qr';
+        const num = v => v === '' || v == null ? null : Number(v);
+        const data = {
+          amount, title: f.title.value.trim() || null, cat: f.cat.value, pay: f.pay.value, payer: f.payer.value, split: f.split.value || null,
+          date: f.date.value || null, time: f.time.value || null, note: f.note.value.trim() || null,
+          twd: isCard ? num(f.twd.value) : null,
+          img: (imgChanged ? !!img : !!e.img) || null,
+          tf: f.tfOn.checked ? { est: num(f.est.value) || 0, keep: f.keep.value.trim() || null, got: num(f.got.value) } : null,
+          by: e.by || me() || null, ts: e.ts || Date.now(), shop: e.shop || null,
+        };
+        store.set('expenses/' + eid, data);
+        if (imgChanged) (img ? store.putImg(eid, img) : store.removeImg(eid)).catch(() => toast('收據照片上傳失敗，請檢查網路'));
+        closeSheet(); toast(id ? '已更新' : `已記下 ${yen(amount)}`);
+      };
+      const del = $('#del', sh);
+      if (del) del.onclick = () => {
+        if (!confirm('刪除這筆花費？')) return;
+        store.remove('expenses/' + id);
+        if (e.img) store.removeImg(id).catch(() => { });
+        if (e.shop && (S().shopping || {})[e.shop]) store.set(`shopping/${e.shop}/expense`, null);
+        closeSheet();
+      };
+    });
+  }
+
+  function editMoneySettings() {
+    const m = M(); const f0 = m.fund || {};
+    openSheet(head('匯率與共同基金') + `<form class="form" id="f">
+      <div class="pick-label" style="margin-bottom:-6px">出發前換的日幣 <span class="hint">（現金、交通卡用這個匯率算台幣）</span></div>
+      <div class="two">
+        <label>付了多少台幣<input name="ct" type="number" inputmode="decimal" min="0" value="${esc(m.cashTwd || '')}" placeholder="例如：30000"></label>
+        <label>拿到多少日圓<input name="cj" type="number" inputmode="numeric" min="0" value="${esc(m.cashJpy || '')}" placeholder="例如：140000"></label>
+      </div>
+      <div class="tw-line" id="cr"></div>
+      <div class="two">
+        <label>刷卡匯率 <span class="hint">留空用每日匯率</span><input name="kr" type="number" inputmode="decimal" step="0.0001" min="0" value="${esc(m.cardRate || '')}" placeholder="${rate ? rate.toFixed(4) : ''}"></label>
+        <label>海外手續費 % <input name="fee" type="number" inputmode="decimal" step="0.1" min="0" value="${esc(m.cardFee == null ? 1.5 : m.cardFee)}"></label>
+      </div>
+      <label class="switch-row"><span>共同基金<small>兩人各放一筆錢，選「基金付」的花費從這裡扣</small></span><input type="checkbox" class="sw" name="fon" ${f0.on ? 'checked' : ''}></label>
+      <div id="fbox" class="two" ${f0.on ? '' : 'hidden'}>${people().map((p, i) => `<label>${esc(p)} 放了（日圓）<input name="f${i}" type="number" inputmode="numeric" min="0" value="${esc(f0[p] || '')}"></label>`).join('')}</div>
+      <button class="btn red block">儲存</button>
+    </form>`, sh => {
+      const f = $('#f', sh);
+      const show = () => { const t = Number(f.ct.value), j = Number(f.cj.value); $('#cr', sh).textContent = t && j ? `1 日圓 ＝ ${(t / j).toFixed(4)} 台幣` : (rate ? `沒填就用每日匯率 ${rate.toFixed(4)}` : ''); };
+      f.ct.oninput = show; f.cj.oninput = show; show();
+      f.fon.onchange = () => { $('#fbox', sh).hidden = !f.fon.checked; };
+      f.onsubmit = ev => {
+        ev.preventDefault();
+        const t = Number(f.ct.value) || null, j = Number(f.cj.value) || null;
+        const fund = { on: f.fon.checked || null }; people().forEach((p, i) => { fund[p] = Number(f['f' + i].value) || null; });
+        store.update('money', {
+          cashTwd: t, cashJpy: j, cashRate: t && j ? t / j : null,
+          cardRate: Number(f.kr.value) || null, cardFee: f.fee.value === '' ? null : Number(f.fee.value), fund,
+        });
+        closeSheet(); toast('已儲存');
+      };
+    });
+  }
+
   // ════════ 設定、身分、加入 ════════
   function pickMe(force) {
     if (me() && !force) return;
@@ -567,12 +957,12 @@
     let fab = $('#fab');
     if (!fab) { fab = document.createElement('button'); fab.id = 'fab'; fab.className = 'fab'; fab.textContent = '＋'; document.body.appendChild(fab); }
     fab.hidden = store.mode === 'nokey';
-    fab.setAttribute('aria-label', view === 'plan' ? '新增行程' : view === 'tickets' ? '新增票券' : '新增想買的東西');
-    fab.onclick = () => view === 'plan' ? editEvent(null, selectedDay) : view === 'tickets' ? editTicket(null) : editItem(null);
+    fab.setAttribute('aria-label', { plan: '新增行程', tickets: '新增票券', money: '記一筆', shop: '新增想買的東西' }[view]);
+    fab.onclick = () => view === 'plan' ? editEvent(null, selectedDay) : view === 'tickets' ? editTicket(null) : view === 'money' ? editExpense(null) : editItem(null);
   }
   function renderView() {
     if (store.mode === 'nokey') { renderJoin(); return; }
-    if (view === 'plan') renderPlan(); else if (view === 'tickets') renderTickets(); else renderShop();
+    if (view === 'plan') renderPlan(); else if (view === 'tickets') renderTickets(); else if (view === 'money') renderMoney(); else renderShop();
   }
   function renderAll() {
     renderTop(); renderFab();
