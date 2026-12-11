@@ -2,7 +2,7 @@
 //   先向網路拿最新版，但最多等 2 秒；等不到就先用手機裡存的那份，網路回來後在背景更新（下次打開就是新版）
 //   沒網路就直接用手機裡存的
 // 網站檔案依版本分開存（網址後面的 ?v=版本），舊畫面一定配舊程式、新畫面配新程式，不會混在一起
-const CACHE = 'trip-2026-12-07.0609';
+const CACHE = 'trip-2026-12-11.2124';
 const VER = CACHE.slice(5);
 const WAIT_MS = 2000;
 const FILES = ['./', 'index.html', `css/style.css?v=${VER}`, `js/app.js?v=${VER}`, `js/store.js?v=${VER}`, `js/config.js?v=${VER}`, `js/version.js?v=${VER}`, 'icons/icon-180.png'];

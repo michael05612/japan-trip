@@ -201,17 +201,18 @@
       const tm = toMin(e.time);
       const past = selectedDay < t || (isToday && tm != null && (toMin(e.end) || tm) < nm && e.id !== nextId);
       const tk = e.ticket && (S().tickets || {})[e.ticket];
+      const lk = (e.linkFor && e.linkFor[me()]) || e;   // 依目前身分換成自己的連結（例如各自的登機證）
       return `<div class="ev ${past ? 'past' : ''} ${e.id === nextId ? 'now' : ''}">
         <div class="time">${e.time ? esc(e.time) : '—'}${e.end ? `<small>～${esc(e.end)}</small>` : ''}</div>
         <div class="rail"></div>
         <div class="body card" data-ev="${esc(e.id)}" role="button" tabindex="0">
           <div class="title">${esc(e.title)}</div>
           ${e.note ? `<div class="note">${esc(e.note)}</div>` : ''}
-          ${(e.place || tk || e.link) ? `<div class="meta">
+          ${(e.place || tk || lk.link) ? `<div class="meta">
             ${e.place ? `<a class="tag" href="${esc(mapUrl(e.map || e.place))}" target="_blank" rel="noopener" data-stop>${ICON.pin}<span>${esc(e.place)}</span></a>
               <a class="tag indigo" href="${esc(dirUrl(e.map || e.place))}" target="_blank" rel="noopener" data-stop>🚃<span>怎麼去</span></a>` : ''}
             ${tk ? `<button class="tag red" data-ticket="${esc(e.ticket)}" data-stop>${ICON.ticket}<span>${esc(tk.title)}</span></button>` : ''}
-            ${e.link ? `<a class="tag gold" href="${esc(e.link)}" target="_blank" rel="noopener" data-stop>${ICON.link}<span>${esc(e.linkLabel || '相關連結')}</span></a>` : ''}
+            ${lk.link ? `<a class="tag gold" href="${esc(lk.link)}" target="_blank" rel="noopener" data-stop>${ICON.link}<span>${esc(lk.linkLabel || '相關連結')}</span></a>` : ''}
           </div>` : ''}
         </div></div>`;
     }).join('')}</div>` : '<div class="empty card">這天還沒有安排，按右下角 ＋ 新增</div>';
@@ -339,13 +340,14 @@
         <label>連結名稱<input name="linkLabel" value="${esc(e.linkLabel || '')}" placeholder="例如：官網"></label>
         <label>連結網址<input name="link" type="url" value="${esc(e.link || '')}" placeholder="https://"></label>
       </div>
+      ${e.linkFor ? `<div class="hint">${esc(Object.keys(e.linkFor).join('、'))}看到的是自己專屬的連結，這裡改的是其他人看到的那個。</div>` : ''}
       <div class="btn-row">${id ? '<button type="button" class="btn danger" id="del">刪除</button>' : ''}<button class="btn red">儲存</button></div>
     </form>`, sh => {
       const f = $('#f', sh);
       f.onsubmit = ev => {
         ev.preventDefault();
         const v = k => (f[k].value || '').trim() || null;
-        const data = { title: v('title'), date: f.date.value, time: v('time'), end: v('end'), place: v('place'), map: v('map'), note: v('note'), ticket: v('ticket'), link: v('link'), linkLabel: v('linkLabel'), order: e.order || Date.now() };
+        const data = { title: v('title'), date: f.date.value, time: v('time'), end: v('end'), place: v('place'), map: v('map'), note: v('note'), ticket: v('ticket'), link: v('link'), linkLabel: v('linkLabel'), linkFor: e.linkFor || null, order: e.order || Date.now() };
         if (id) store.set('events/' + id, data); else store.add('events', data);
         selectedDay = data.date; closeSheet();
       };
